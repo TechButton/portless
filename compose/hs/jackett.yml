@@ -10,8 +10,7 @@ services:
     profiles: ["arr", "all"]
     networks:
       - default
-    ports:
-      - "$JACKETT_PORT:9117"
+    #lan-port: "$JACKETT_PORT:9117"  # not published; opt in with: ./manage.sh lan-ports on <app>
     volumes:
       - $DOCKERDIR/appdata/jackett:/config
       - /etc/localtime:/etc/localtime:ro

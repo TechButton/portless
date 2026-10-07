@@ -10,8 +10,7 @@ services:
     profiles: ["arr", "all"]
     networks:
       - default
-    ports:
-      - "$FLARESOLVERR_PORT:8191"
+    #lan-port: "$FLARESOLVERR_PORT:8191"  # not published; opt in with: ./manage.sh lan-ports on <app>
     volumes:
       - /etc/localtime:/etc/localtime:ro
     environment:

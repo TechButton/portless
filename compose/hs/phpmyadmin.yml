@@ -10,8 +10,7 @@ services:
     profiles: ["database", "all"]
     networks:
       - default
-    ports:
-      - "$PHPMYADMIN_PORT:80"
+    #lan-port: "$PHPMYADMIN_PORT:80"  # not published; opt in with: ./manage.sh lan-ports on <app>
     volumes:
       - /etc/localtime:/etc/localtime:ro
     environment:

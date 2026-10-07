@@ -9,8 +9,7 @@ services:
     profiles: ["core", "all"]
     networks:
       - t3_proxy
-    ports:
-      - "$VSCODE_PORT:8443"
+    #lan-port: "$VSCODE_PORT:8443"  # not published; opt in with: ./manage.sh lan-ports on <app>
     volumes:
       - $DOCKERDIR:/data/docker
       - $DOCKERDIR/appdata/vscode:/config

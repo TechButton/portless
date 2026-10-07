@@ -10,8 +10,7 @@ services:
     profiles: ["media", "all"]
     networks:
       - default
-    ports:
-      - "$KOMGA_PORT:25600"
+    #lan-port: "$KOMGA_PORT:25600"  # not published; opt in with: ./manage.sh lan-ports on <app>
     volumes:
       - $DOCKERDIR/appdata/komga:/config
       - $COMICS_DIR:/comics:ro

@@ -10,8 +10,7 @@ services:
     profiles: ["media", "all"]
     networks:
       - default
-    ports:
-      - "$AIRSONIC_PORT:4040"
+    #lan-port: "$AIRSONIC_PORT:4040"  # not published; opt in with: ./manage.sh lan-ports on <app>
     volumes:
       - $DOCKERDIR/appdata/airsonic-advanced:/var/airsonic
       # Map your music library:

@@ -10,8 +10,7 @@ services:
     profiles: ["documents", "all"]
     networks:
       - default
-    ports:
-      - "$DOKUWIKI_PORT:80"
+    #lan-port: "$DOKUWIKI_PORT:80"  # not published; opt in with: ./manage.sh lan-ports on <app>
     volumes:
       - $DOCKERDIR/appdata/dokuwiki:/config
       - /etc/localtime:/etc/localtime:ro

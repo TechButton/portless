@@ -10,11 +10,15 @@ services:
     profiles: ["management", "all"]
     networks:
       - default
-    ports:
-      - "$CLOUD_COMMANDER_PORT:8000"
+    #lan-port: "$CLOUD_COMMANDER_PORT:8000"  # not published; opt in with: ./manage.sh lan-ports on <app>
+    # Scoped to the media/data directories only. Mounting host "/" (even
+    # read-only) exposed every secret on the box — .env, secrets/, SSH keys,
+    # /etc/shadow — to anyone who reached this UI, and $DOCKERDIR read-write
+    # let them rewrite compose files and Traefik rules. Add further
+    # directories here deliberately if you need them.
     volumes:
-      - /:/fs/root:ro
-      - $DOCKERDIR:/fs/dockerdir
+      - $DATADIR:/fs/data
+      - $DOWNLOADSDIR:/fs/downloads
       - /etc/localtime:/etc/localtime:ro
     environment:
       TZ: $TZ

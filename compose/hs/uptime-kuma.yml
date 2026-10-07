@@ -10,8 +10,7 @@ services:
     networks:
       - default
       - socket_proxy
-    ports:
-      - "$UPTIMEKUMA_PORT:3001"
+    #lan-port: "$UPTIMEKUMA_PORT:3001"  # not published; opt in with: ./manage.sh lan-ports on <app>
     volumes:
       - $DOCKERDIR/appdata/uptime-kuma:/app/data
     # DOCKER-LABELS-PLACEHOLDER

@@ -11,8 +11,7 @@ services:
     profiles: ["media", "all"]
     networks:
       - default
-    ports:
-      - "$GAMEVAULT_PORT:8080"
+    #lan-port: "$GAMEVAULT_PORT:8080"  # not published; opt in with: ./manage.sh lan-ports on <app>
     volumes:
       - $DOCKERDIR/appdata/gamevault:/media
       # Map your games directory:
@@ -26,7 +25,7 @@ services:
       DB_HOST: gamevault-db
       DB_PORT: 5432
       DB_USERNAME: gamevault
-      DB_PASSWORD: ${GAMEVAULT_DB_PASSWORD:-changeme123}
+      DB_PASSWORD: ${GAMEVAULT_DB_PASSWORD:?GAMEVAULT_DB_PASSWORD must be set in .env}
       DB_DATABASE: gamevault
     # DOCKER-LABELS-PLACEHOLDER
 
@@ -45,7 +44,7 @@ services:
     environment:
       TZ: $TZ
       POSTGRES_USER: gamevault
-      POSTGRES_PASSWORD: ${GAMEVAULT_DB_PASSWORD:-changeme123}
+      POSTGRES_PASSWORD: ${GAMEVAULT_DB_PASSWORD:?GAMEVAULT_DB_PASSWORD must be set in .env}
       POSTGRES_DB: gamevault
 
 volumes:

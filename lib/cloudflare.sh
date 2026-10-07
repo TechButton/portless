@@ -37,7 +37,7 @@ cf_init() {
   log_sub "Verifying Cloudflare API token..."
   local resp status
   resp=$(curl -s -X GET "${CF_API}/user/tokens/verify" \
-    -H "Authorization: Bearer ${_CF_TOKEN}" \
+    -H @<(curl_bearer_header "$_CF_TOKEN") \
     -H "Content-Type: application/json")
   status=$(echo "$resp" | jq -r '.success // "false"' 2>/dev/null)
   if [[ "$status" != "true" ]]; then
@@ -56,12 +56,13 @@ _cf_api() {
   local body="${3:-}"
 
   local args=( -sf -X "$method" "${CF_API}${endpoint}"
-    -H "Authorization: Bearer ${_CF_TOKEN}"
     -H "Content-Type: application/json" )
 
   [[ -n "$body" ]] && args+=( -d "$body" )
 
-  curl "${args[@]}"
+  # Token via -H @<(...) rather than -H "Authorization: Bearer $token": argv
+  # is readable by every local user (ps, /proc/<pid>/cmdline).
+  curl "${args[@]}" -H @<(curl_bearer_header "$_CF_TOKEN")
 }
 
 # _cf_check <response> <context>

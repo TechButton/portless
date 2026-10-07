@@ -10,13 +10,14 @@ services:
     profiles: ["dashboard", "all"]
     networks:
       - default
-    ports:
-      - "$FLAME_PORT:5005"
+      - socket_proxy
+    #lan-port: "$FLAME_PORT:5005"  # not published; opt in with: ./manage.sh lan-ports on <app>
     volumes:
       - $DOCKERDIR/appdata/flame:/app/data
-      - /var/run/docker.sock:/var/run/docker.sock:ro
       - /etc/localtime:/etc/localtime:ro
+    # Docker app discovery: no raw socket mount. In Flame, set
+    # Settings -> Docker -> Docker host to "socket-proxy:2375".
     environment:
       TZ: $TZ
-      PASSWORD: ${FLAME_PASSWORD:-changeme}
+      PASSWORD: ${FLAME_PASSWORD:?FLAME_PASSWORD must be set in .env}
     # DOCKER-LABELS-PLACEHOLDER

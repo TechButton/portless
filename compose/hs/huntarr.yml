@@ -10,8 +10,7 @@ services:
     profiles: ["arr", "all"]
     networks:
       - default
-    ports:
-      - "$HUNTARR_PORT:9705"
+    #lan-port: "$HUNTARR_PORT:9705"  # not published; opt in with: ./manage.sh lan-ports on <app>
     volumes:
       - $DOCKERDIR/appdata/huntarr:/config
       - /etc/localtime:/etc/localtime:ro

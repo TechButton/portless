@@ -17,3 +17,6 @@ Thumbs.db
 .idea/
 *.swp
 *.swo
+
+# Local tooling (portable shellcheck etc.)
+.tools/

@@ -11,7 +11,7 @@ services:
     networks:
       - default
     ports:
-      - "$TRANSMISSION_PORT:9091"
+      #lan-port: "$TRANSMISSION_PORT:9091"  # not published; opt in with: ./manage.sh lan-ports on <app>
       - "51413:51413"
       - "51413:51413/udp"
     volumes:
@@ -25,5 +25,5 @@ services:
       PUID: $PUID
       PGID: $PGID
       USER: ${TRANSMISSION_USER:-admin}
-      PASS: ${TRANSMISSION_PASS:-changeme}
+      PASS: ${TRANSMISSION_PASS:?TRANSMISSION_PASS must be set in .env}
     # DOCKER-LABELS-PLACEHOLDER

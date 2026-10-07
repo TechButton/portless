@@ -10,8 +10,7 @@ services:
     profiles: ["automation", "all"]
     networks:
       - default
-    ports:
-      - "$N8N_PORT:5678"
+    #lan-port: "$N8N_PORT:5678"  # not published; opt in with: ./manage.sh lan-ports on <app>
     volumes:
       - $DOCKERDIR/appdata/n8n:/home/node/.n8n
       - /etc/localtime:/etc/localtime:ro

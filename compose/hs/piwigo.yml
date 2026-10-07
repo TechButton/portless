@@ -10,8 +10,7 @@ services:
     profiles: ["media", "all"]
     networks:
       - default
-    ports:
-      - "$PIWIGO_PORT:80"
+    #lan-port: "$PIWIGO_PORT:80"  # not published; opt in with: ./manage.sh lan-ports on <app>
     volumes:
       - $DOCKERDIR/appdata/piwigo:/config
       - $DOCKERDIR/appdata/piwigo/gallery:/gallery
@@ -40,7 +39,7 @@ services:
       TZ: $TZ
       PUID: $PUID
       PGID: $PGID
-      MYSQL_ROOT_PASSWORD: ${PIWIGO_DB_ROOT_PASSWORD:-changeme123}
+      MYSQL_ROOT_PASSWORD: ${PIWIGO_DB_ROOT_PASSWORD:?PIWIGO_DB_ROOT_PASSWORD must be set in .env}
       MYSQL_DATABASE: piwigo
       MYSQL_USER: piwigo
-      MYSQL_PASSWORD: ${PIWIGO_DB_PASSWORD:-changeme123}
+      MYSQL_PASSWORD: ${PIWIGO_DB_PASSWORD:?PIWIGO_DB_PASSWORD must be set in .env}

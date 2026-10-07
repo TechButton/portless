@@ -1,7 +1,7 @@
 services:
   # Docker Socket Proxy - Security Enhanced Proxy for Docker Socket
   socket-proxy:
-    image: lscr.io/linuxserver/socket-proxy:latest
+    image: lscr.io/linuxserver/socket-proxy:${SOCKET_PROXY_VERSION_PIN:-3.4.6}  # pinned: security-critical
     container_name: socket-proxy
     security_opt:
       - no-new-privileges:true
@@ -14,7 +14,7 @@ services:
     # ports:
       #- "2375:2375"
     volumes:
-      - "/var/run/docker.sock:/var/run/docker.sock"
+      - "/var/run/docker.sock:/var/run/docker.sock:ro"
     read_only: true
     tmpfs:
       - /run
@@ -31,7 +31,14 @@ services:
       # Security critical
       - AUTH=0
       - SECRETS=0
-      - POST=1 # Watchtower
+      # POST stays off on the shared proxy: every dashboard / log viewer on the
+      # socket_proxy network can reach it, and POST /containers/create is
+      # root-equivalent on the host. Watchtower ships its own write-capable
+      # proxy on a private network (see compose/hs/watchtower.yml). Portainer
+      # behind this proxy is read-only; if you need Portainer to manage
+      # containers, give it the same kind of dedicated proxy instead of
+      # flipping this to 1.
+      - POST=0
       # Not always needed
       - BUILD=0
       - COMMIT=0

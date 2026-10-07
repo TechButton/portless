@@ -10,13 +10,12 @@ services:
     profiles: ["ai", "all"]
     networks:
       - default
-    ports:
-      - "$OPEN_WEBUI_PORT:8080"
+    #lan-port: "$OPEN_WEBUI_PORT:8080"  # not published; opt in with: ./manage.sh lan-ports on <app>
     volumes:
       - $DOCKERDIR/appdata/open-webui:/app/backend/data
       - /etc/localtime:/etc/localtime:ro
     environment:
       TZ: $TZ
       OLLAMA_BASE_URL: "http://ollama:11434"
-      WEBUI_SECRET_KEY: ${OPEN_WEBUI_SECRET:-changeme-use-a-random-string}
+      WEBUI_SECRET_KEY: ${OPEN_WEBUI_SECRET:?OPEN_WEBUI_SECRET must be set in .env}
     # DOCKER-LABELS-PLACEHOLDER

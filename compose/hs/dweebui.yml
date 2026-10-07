@@ -10,13 +10,18 @@ services:
     profiles: ["management", "all"]
     networks:
       - default
-    ports:
-      - "$DWEEBUI_PORT:8000"
+    #lan-port: "$DWEEBUI_PORT:8000"  # not published; opt in with: ./manage.sh lan-ports on <app>
     volumes:
       - $DOCKERDIR/appdata/dweebui:/app/appdata
-      - /var/run/docker.sock:/var/run/docker.sock
+      # DweebUI is a full container-management UI (create/start/stop/remove), so
+      # it needs the write API and cannot usefully sit behind the read-only
+      # socket-proxy. NOTE: ":ro" on a socket bind mount does NOT restrict the
+      # Docker API — anything that can reach this UI has root-equivalent
+      # control of the host. Keep it behind Traefik auth and never opt it into
+      # lan-ports.
+      - /var/run/docker.sock:/var/run/docker.sock:ro
       - /etc/localtime:/etc/localtime:ro
     environment:
       TZ: $TZ
-      SECRET: ${DWEEBUI_SECRET:-changeme-use-a-random-string}
+      SECRET: ${DWEEBUI_SECRET:?DWEEBUI_SECRET must be set in .env}
     # DOCKER-LABELS-PLACEHOLDER

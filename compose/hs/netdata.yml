@@ -13,8 +13,8 @@ services:
     profiles: ["monitoring", "all"]
     networks:
       - default
-    ports:
-      - "$NETDATA_PORT:19999"
+      - socket_proxy
+    #lan-port: "$NETDATA_PORT:19999"  # not published; opt in with: ./manage.sh lan-ports on <app>
     volumes:
       - $DOCKERDIR/appdata/netdata/config:/etc/netdata
       - $DOCKERDIR/appdata/netdata/lib:/var/lib/netdata
@@ -24,10 +24,10 @@ services:
       - /proc:/host/proc:ro
       - /sys:/host/sys:ro
       - /etc/os-release:/host/etc/os-release:ro
-      - /var/run/docker.sock:/var/run/docker.sock:ro
       - /etc/localtime:/etc/localtime:ro
     environment:
       TZ: $TZ
+      DOCKER_HOST: tcp://socket-proxy:2375  # read-only proxy instead of the raw socket
       NETDATA_CLAIM_TOKEN: ""
       NETDATA_CLAIM_URL: ""
     # DOCKER-LABELS-PLACEHOLDER

@@ -11,7 +11,7 @@ services:
     networks:
       - default
     ports:
-      - "$RESILIO_PORT:8888"
+      #lan-port: "$RESILIO_PORT:8888"  # not published; opt in with: ./manage.sh lan-ports on <app>
       - "55555:55555"
     volumes:
       - $DOCKERDIR/appdata/resilio-sync:/config

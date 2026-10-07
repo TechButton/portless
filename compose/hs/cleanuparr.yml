@@ -10,8 +10,7 @@ services:
     profiles: ["arr", "all"]
     networks:
       - default
-    ports:
-      - "$CLEANUPARR_PORT:11011"
+    #lan-port: "$CLEANUPARR_PORT:11011"  # not published; opt in with: ./manage.sh lan-ports on <app>
     volumes:
       - $DOCKERDIR/appdata/cleanuparr:/config
       - /etc/localtime:/etc/localtime:ro

@@ -10,8 +10,7 @@ services:
     profiles: ["network", "all"]
     networks:
       - default
-    ports:
-      - "$DDNS_UPDATER_PORT:8000"
+    #lan-port: "$DDNS_UPDATER_PORT:8000"  # not published; opt in with: ./manage.sh lan-ports on <app>
     volumes:
       - $DOCKERDIR/appdata/ddns-updater:/updater/data
       - /etc/localtime:/etc/localtime:ro

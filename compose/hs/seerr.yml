@@ -9,8 +9,7 @@ services:
     profiles: ["requests", "all"]
     networks:
       - default
-    ports:
-      - "$SEERR_PORT:5055"
+    #lan-port: "$SEERR_PORT:5055"  # not published; opt in with: ./manage.sh lan-ports on <app>
     volumes:
       - $DOCKERDIR/appdata/seerr:/app/config
     environment:

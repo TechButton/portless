@@ -9,8 +9,7 @@ services:
     profiles: ["monitoring", "all"]
     networks:
       - default
-    ports:
-      - "$CADVISOR_PORT:8080"
+    #lan-port: "$CADVISOR_PORT:8080"  # not published; opt in with: ./manage.sh lan-ports on <app>
     volumes:
       - /:/rootfs:ro
       - /var/run:/var/run:ro

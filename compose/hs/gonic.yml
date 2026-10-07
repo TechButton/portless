@@ -10,8 +10,7 @@ services:
     profiles: ["media", "all"]
     networks:
       - default
-    ports:
-      - "$GONIC_PORT:4747"
+    #lan-port: "$GONIC_PORT:4747"  # not published; opt in with: ./manage.sh lan-ports on <app>
     volumes:
       - $DOCKERDIR/appdata/gonic:/data
       # Map your music library:

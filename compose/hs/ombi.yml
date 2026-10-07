@@ -10,8 +10,7 @@ services:
     profiles: ["requests", "all"]
     networks:
       - default
-    ports:
-      - "$OMBI_PORT:3579"
+    #lan-port: "$OMBI_PORT:3579"  # not published; opt in with: ./manage.sh lan-ports on <app>
     volumes:
       - $DOCKERDIR/appdata/ombi:/config
       - /etc/localtime:/etc/localtime:ro

@@ -159,12 +159,19 @@ docker exec crowdsec cscli collections install crowdsecurity/traefik
 
 ## Pangolin/Newt version notes
 
-portless deploys Pangolin and Newt on the `ee-latest`/`latest` mutable tags (see the
-security note in the main README about pinning these to a SHA digest for production),
-so installs always pick up the newest release. As of this writing, upstream is at
-Pangolin **1.20.0** and Newt **1.14.0** — a few changes since earlier 1.15.x/1.9.x
-releases are worth knowing about if you're troubleshooting an existing install or
-managing resources by hand in the dashboard:
+Since 0.8.14 portless pins the Pangolin stack (`fosrl/pangolin:ee-1.24.0`,
+`fosrl/gerbil:1.5.2`, `traefik:v3.7.14`, badger `v1.7.0` in
+`templates/pangolin/*.tmpl`) and Newt (`NEWT_VERSION_PIN=1.18.1` in `.env`) instead of
+tracking `ee-latest`/`latest`. Bump them together after reading the upstream release notes.
+
+Since 0.8.14 Newt also targets apps by **container name** (e.g. `radarr:7878`) over the
+stack's Docker network rather than `<server-LAN-IP>:<port>`, because apps are no longer
+published on host ports. Resources registered by older versions still point at the LAN IP —
+see the 0.8.14 upgrade notes in CHANGELOG.md.
+
+The notes below were written against Pangolin **1.20.0** / Newt **1.14.0** — a few changes
+since earlier 1.15.x/1.9.x releases are worth knowing about if you're troubleshooting an
+existing install or managing resources by hand in the dashboard:
 
 - **Site provisioning keys (Pangolin 1.17+)** — sites can now be created from a
   provisioning key without pre-generating a site ID/Newt secret, with a "pending
@@ -200,8 +207,10 @@ managing resources by hand in the dashboard:
 ### "Connection refused" from internet but works on LAN
 
 Pangolin is routing but the app isn't reachable through the tunnel.
-1. Check the resource's `targetHost` is set to your server's LAN IP
-2. Check the resource's `targetPort` matches the app's port
+1. Check the resource's target host: since 0.8.14 it is the app's container name (e.g.
+   `radarr`), reached by Newt over the Docker network; resources created by older versions
+   use your server's LAN IP and only work if the app is opted into `./manage.sh lan-ports`
+2. Check the resource's target port matches the app's *container* port (`APP_SERVICE_PORT`)
 3. Restart Pangolin on the VPS:
    ```bash
    ssh user@vps-ip "cd /opt/pangolin && docker compose restart pangolin"

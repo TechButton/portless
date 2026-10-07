@@ -10,8 +10,7 @@ services:
     profiles: ["productivity", "all"]
     networks:
       - default
-    ports:
-      - "$ACTUAL_PORT:5006"
+    #lan-port: "$ACTUAL_PORT:5006"  # not published; opt in with: ./manage.sh lan-ports on <app>
     volumes:
       - $DOCKERDIR/appdata/actual:/data
       - /etc/localtime:/etc/localtime:ro

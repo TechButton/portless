@@ -9,8 +9,7 @@ services:
     profiles: ["apps", "all"]
     networks:
       - default
-    ports:
-      - "$MAINTAINERR_PORT:6246"
+    #lan-port: "$MAINTAINERR_PORT:6246"  # not published; opt in with: ./manage.sh lan-ports on <app>
     user: $PUID:$PGID
     volumes:
       - $DOCKERDIR/appdata/maintainerr:/opt/data

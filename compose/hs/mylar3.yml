@@ -10,8 +10,7 @@ services:
     profiles: ["arr", "all"]
     networks:
       - default
-    ports:
-      - "$MYLAR3_PORT:8090"
+    #lan-port: "$MYLAR3_PORT:8090"  # not published; opt in with: ./manage.sh lan-ports on <app>
     volumes:
       - $DOCKERDIR/appdata/mylar3:/config
       - $COMICS_DIR:/comics

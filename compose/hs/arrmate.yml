@@ -9,8 +9,7 @@ services:
     profiles: ["management", "all"]
     networks:
       - t3_proxy
-    ports:
-      - "$ARRMATE_PORT:8000"
+    #lan-port: "$ARRMATE_PORT:8000"  # not published; opt in with: ./manage.sh lan-ports on <app>
     volumes:
       - $DOCKERDIR/appdata/arrmate:/data
     environment:

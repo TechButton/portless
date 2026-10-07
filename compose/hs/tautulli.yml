@@ -10,8 +10,7 @@ services:
     profiles: ["media", "all"]
     networks:
       - default
-    ports:
-      - "$TAUTULLI_PORT:8181"
+    #lan-port: "$TAUTULLI_PORT:8181"  # not published; opt in with: ./manage.sh lan-ports on <app>
     volumes:
       - $DOCKERDIR/appdata/tautulli:/config
       - /etc/localtime:/etc/localtime:ro

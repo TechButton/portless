@@ -15,6 +15,7 @@ PORTLESS_VERSION="$(cat "${SCRIPT_DIR}/VERSION" 2>/dev/null || echo "0.5.0")"
 source "${SCRIPT_DIR}/lib/common.sh"
 PORTLESS_COMMON_LOADED=1
 source "${SCRIPT_DIR}/lib/docker.sh"
+source "${SCRIPT_DIR}/lib/secrets.sh"
 source "${SCRIPT_DIR}/lib/state.sh"
 source "${SCRIPT_DIR}/lib/traefik.sh"
 source "${SCRIPT_DIR}/lib/pangolin.sh"
@@ -24,8 +25,10 @@ source "${SCRIPT_DIR}/lib/tailscale.sh"
 source "${SCRIPT_DIR}/lib/headscale.sh"
 source "${SCRIPT_DIR}/lib/netbird.sh"
 
-LOG_FILE="/tmp/portless-install.log"
-touch "$LOG_FILE" && chmod 600 "$LOG_FILE"
+# Private per-user log dir (0.8.14) — was a fixed /tmp/portless-install.log
+(umask 077 && mkdir -p "$PORTLESS_LOG_DIR")
+LOG_FILE="${PORTLESS_LOG_DIR}/install.log"
+(umask 077 && touch "$LOG_FILE") && chmod 600 "$LOG_FILE"
 echo "=== portless install started $(date) ===" >> "$LOG_FILE"
 
 # ─── Error trap ──────────────────────────────────────────────────────────────────
@@ -306,7 +309,11 @@ _migrate_via_ssh() {
 }
 
 _migrate_via_drop_folder() {
-  local drop_dir="/tmp/portless-migration"
+  # In $HOME, created mode 700 up front — this receives secrets/, and a fixed
+  # /tmp path could be pre-created (and pre-seeded) by any local user.
+  local drop_dir="${HOME}/portless-migration"
+  (umask 077 && mkdir -p "$drop_dir") || die "Cannot create $drop_dir"
+  chmod 700 "$drop_dir"
   local new_server_ip
   new_server_ip=$(hostname -I | awk '{print $1}')
 
@@ -711,8 +718,9 @@ phase3_domain_network() {
         if [[ ${#CFG_CF_TOKEN} -gt 10 ]]; then
           log_sub "Validating Cloudflare token..."
           local cf_status
+          # Token passed via -H @<(...) so it never shows up in the process list
           cf_status=$(curl -sf -X GET "https://api.cloudflare.com/client/v4/user/tokens/verify" \
-            -H "Authorization: Bearer ${CFG_CF_TOKEN}" \
+            -H @<(curl_bearer_header "$CFG_CF_TOKEN") \
             -H "Content-Type: application/json" 2>/dev/null | jq -r '.result.status // empty')
           if [[ "$cf_status" == "active" ]]; then
             log_ok "Cloudflare token is valid"
@@ -1089,6 +1097,12 @@ _gen_env_file() {
   CFG_DOWNLOADSDIR="$REPLY"
   state_set ".install.downloadsdir = $(_jq_arg "$CFG_DOWNLOADSDIR")"
 
+  # umask 077 for the render: the file is created by a plain redirect inside
+  # render_template, and with the default umask it sat world-readable (with
+  # every credential in it) until the chmod below.
+  local _old_umask
+  _old_umask=$(umask)
+  umask 077
   render_template "${SCRIPT_DIR}/templates/env.template" "$env_file" \
     "GENERATED_DATE=$(date '+%Y-%m-%d %H:%M:%S')" \
     "HOSTNAME=${CFG_HOSTNAME}" \
@@ -1112,6 +1126,7 @@ _gen_env_file() {
     "NEWT_SECRET=${NEWT_SECRET:-}" \
     "PANGOLIN_HOST=${PANGOLIN_VPS_HOST:-}" \
     "PANGOLIN_SITE_ID=${PANGOLIN_SITE_ID:-0}"
+  umask "$_old_umask"
 
   chmod 600 "$env_file"
   log_ok "Generated: $env_file"
@@ -1157,6 +1172,9 @@ networks:
   t3_proxy:
     name: t3_proxy
     external: true
+  socket_proxy_rw:   # private network for watchtower's write-capable socket proxy
+    internal: true
+$(compose_named_volumes_block)
 
 ########################### SECRETS
 secrets:
@@ -1175,7 +1193,8 @@ EOF
 
   # Write socket-proxy + Traefik using the new wizard-aware writer
   local _access_mode="${TRAEFIK_ACCESS_MODE:-$(state_get '.traefik.access_mode // "hybrid"')}"
-  local _auth_system="${TRAEFIK_AUTH_SYSTEM:-$(state_get '.traefik.auth_system // "tinyauth"')}"
+  local _auth_system
+  _auth_system=$(traefik_auth_system)
   local _crowdsec="${TRAEFIK_CROWDSEC_ENABLED:-$(state_get '.traefik.crowdsec_enabled // "false"')}"
   traefik_write_compose_service "$compose_out" "$_access_mode" "$_auth_system"
 
@@ -1194,13 +1213,23 @@ EOF
     _include_service_if_exists "$compose_out" "$app"
   done
 
+  # Every ${VAR:?} secret the selected apps need, generated once per install
+  local -a _snippets=()
+  local _app _snip
+  for _app in "${CFG_SELECTED_APPS[@]}"; do
+    _snip=$(compose_app_snippet_path "$_app" "$CFG_HOSTNAME") && _snippets+=("$_snip")
+  done
+  if (( ${#_snippets[@]} > 0 )); then
+    secrets_ensure_env "${CFG_DOCKERDIR}/.env" "${_snippets[@]}"
+  fi
+
   # Add newt if pangolin enabled
   if [[ "${PANGOLIN_ENABLED:-false}" == "true" ]]; then
     cat >> "$compose_out" <<'EOF'
 
   ########## PANGOLIN TUNNEL ##########
   newt:
-    image: fosrl/newt:latest
+    image: fosrl/newt:${NEWT_VERSION_PIN:-1.18.1}
     container_name: newt
     restart: unless-stopped
     cap_add:
@@ -1211,8 +1240,12 @@ EOF
       - PANGOLIN_ENDPOINT=https://${PANGOLIN_HOST}
       - NEWT_ID=${NEWT_ID}
       - NEWT_SECRET=${NEWT_SECRET}
+    # default + t3_proxy: Newt reaches app containers by name. Deliberately
+    # NOT on socket_proxy — a tunnel client that the Pangolin server can point
+    # at arbitrary targets must not be able to reach the Docker API.
     networks:
-      - socket_proxy
+      - default
+      - t3_proxy
 EOF
   fi
 
@@ -1236,13 +1269,9 @@ _include_service_if_exists() {
   fi
 
   if [[ -f "$src" ]]; then
-    echo "" >> "$compose_out"
-    echo "  ########## ${service^^} ##########" >> "$compose_out"
-    # Append service block — skip the 'services:' header and strip 'profiles:'
-    # lines (profiles are not needed since we selectively include snippets)
-    grep -v "^services:" "$src" \
-      | grep -v "^[[:space:]]*profiles:" \
-      >> "$compose_out" 2>/dev/null || true
+    # Shared with manage.sh add/regen: strips services:/profiles:, leaves
+    # top-level volumes to the header, activates opted-in #lan-port markers.
+    compose_append_app_snippet "$compose_out" "$service" "$CFG_HOSTNAME" || true
   else
     log_sub "  No compose snippet for '$service' — skipping include"
   fi
@@ -1273,7 +1302,8 @@ _create_secrets() {
   [[ -n "${CFG_CF_TOKEN:-}" ]] && printf '%s' "$CFG_CF_TOKEN" > "${secrets_dir}/cf_dns_api_token"
 
   # Auth-system specific credential setup
-  local _auth_system="${TRAEFIK_AUTH_SYSTEM:-$(state_get '.traefik.auth_system // "none"')}"
+  local _auth_system
+  _auth_system=$(traefik_auth_system)
   case "$_auth_system" in
     tinyauth)
       tinyauth_setup_secret "$CFG_DOCKERDIR"

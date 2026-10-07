@@ -12,8 +12,7 @@ services:
       - socket_proxy
     # command: -H unix:///var/run/docker.sock # Use Docker Socket Proxy instead for improved security
     command: -H tcp://socket-proxy:2375
-    ports:
-      - "$PORTAINER_PORT:9000"
+    #lan-port: "$PORTAINER_PORT:9000"  # not published; opt in with: ./manage.sh lan-ports on <app>
     volumes:
       - $DOCKERDIR/appdata/portainer/data:/data
     environment:

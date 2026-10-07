@@ -10,8 +10,7 @@ services:
     profiles: ["network", "all"]
     networks:
       - default
-    ports:
-      - "$WHOOGLE_PORT:5000"
+    #lan-port: "$WHOOGLE_PORT:5000"  # not published; opt in with: ./manage.sh lan-ports on <app>
     volumes:
       - $DOCKERDIR/appdata/whoogle:/config
       - /etc/localtime:/etc/localtime:ro

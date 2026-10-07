@@ -10,12 +10,11 @@ services:
     profiles: ["dashboard", "all"]
     networks:
       - default
-    ports:
-      - "$HOMARR_PORT:7575"
+    #lan-port: "$HOMARR_PORT:7575"  # not published; opt in with: ./manage.sh lan-ports on <app>
     volumes:
       - $DOCKERDIR/appdata/homarr:/appdata
       - /etc/localtime:/etc/localtime:ro
     environment:
       TZ: $TZ
-      SECRET_ENCRYPTION_KEY: ${HOMARR_SECRET_KEY:-change_this_to_a_64_char_hex_string}
+      SECRET_ENCRYPTION_KEY: ${HOMARR_SECRET_KEY:?HOMARR_SECRET_KEY must be set in .env}
     # DOCKER-LABELS-PLACEHOLDER

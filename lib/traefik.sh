@@ -2,6 +2,8 @@
 # lib/traefik.sh — Traefik setup wizard, compose generation, and dynamic rule generation
 
 [[ -n "$PORTLESS_COMMON_LOADED" ]] || source "$(dirname "${BASH_SOURCE[0]}")/common.sh"
+# docker.sh provides app_upstream_host / app_service_port for traefik_gen_rule
+[[ -n "${PORTLESS_DOCKER_LOADED:-}" ]] || source "$(dirname "${BASH_SOURCE[0]}")/docker.sh"
 PORTLESS_TRAEFIK_LOADED=1
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -13,7 +15,10 @@ TRAEFIK_TMPL_BASICAUTH="${REPO_ROOT}/templates/traefik/app-basic-auth.yml.tmpl"
 
 # Defaults — overridden from state during setup
 TRAEFIK_ACCESS_MODE="${TRAEFIK_ACCESS_MODE:-hybrid}"
-TRAEFIK_AUTH_SYSTEM="${TRAEFIK_AUTH_SYSTEM:-tinyauth}"
+# Left empty (not defaulted here): a non-empty value overrides state in
+# traefik_auth_system(), so defaulting it at source time made manage.sh treat
+# every install as TinyAuth regardless of what the user picked.
+TRAEFIK_AUTH_SYSTEM="${TRAEFIK_AUTH_SYSTEM:-}"
 TRAEFIK_CROWDSEC_ENABLED="${TRAEFIK_CROWDSEC_ENABLED:-false}"
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -24,6 +29,23 @@ TRAEFIK_CROWDSEC_ENABLED="${TRAEFIK_CROWDSEC_ENABLED:-false}"
 # traefik_setup_wizard — ask user for access mode (local vs hybrid)
 # Sets: TRAEFIK_ACCESS_MODE, writes to state
 #
+# Default auth system when state doesn't record one. Every reader must use
+# traefik_auth_system() — install.sh used to default to "tinyauth" when
+# writing the compose file but "none" when creating secrets, so a state file
+# without .traefik.auth_system produced a TinyAuth container with no users.
+TRAEFIK_DEFAULT_AUTH_SYSTEM="tinyauth"
+
+# traefik_auth_system — the effective auth system (wizard choice, then state, then default)
+traefik_auth_system() {
+  if [[ -n "${TRAEFIK_AUTH_SYSTEM:-}" ]]; then
+    printf '%s' "$TRAEFIK_AUTH_SYSTEM"
+    return 0
+  fi
+  local v
+  v=$(state_get '.traefik.auth_system' 2>/dev/null || true)
+  printf '%s' "${v:-$TRAEFIK_DEFAULT_AUTH_SYSTEM}"
+}
+
 traefik_setup_wizard() {
   echo ""
   log_step "Traefik Access Mode"
@@ -256,21 +278,26 @@ traefik_write_compose_service() {
   ########## SOCKET PROXY ##########
   socket-proxy:
     container_name: socket-proxy
-    image: lscr.io/linuxserver/socket-proxy:latest
+    image: lscr.io/linuxserver/socket-proxy:${SOCKET_PROXY_VERSION_PIN:-3.4.6}
     security_opt:
       - no-new-privileges:true
     restart: unless-stopped
+    read_only: true
     networks:
       socket_proxy:
         ipv4_address: 192.168.91.254
+    # Read-only (GET) API for Traefik, dashboards and log viewers. POST stays
+    # off: anything on the socket_proxy network can reach this, and
+    # POST /containers/create is root-equivalent. Apps that genuinely need
+    # write access get their own proxy on a private network (watchtower).
     environment:
       - CONTAINERS=1
       - POST=0
       - NETWORKS=1
       - SERVICES=0
       - TASKS=0
-      - IMAGES=0
-      - INFO=0
+      - IMAGES=1   # GET only — WUD / Portainer image info
+      - INFO=1     # GET only — Dozzle, Portainer
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock:ro
     tmpfs:
@@ -331,7 +358,7 @@ EOF
   ########## TRAEFIK ##########
   traefik:
     container_name: traefik
-    image: traefik:\${TRAEFIK_VERSION_PIN:-3.3}
+    image: traefik:\${TRAEFIK_VERSION_PIN:-v3.7.14}
     security_opt:
       - no-new-privileges:true
     restart: unless-stopped
@@ -341,6 +368,7 @@ EOF
       t3_proxy:
         ipv4_address: 192.168.90.254
       socket_proxy:
+      default:   # reach app containers by name — apps are no longer published on host ports
 ${ports_block}
     command:
       - --global.checkNewVersion=true
@@ -375,7 +403,6 @@ ${tls_cmds}
       - TZ=\${TZ}
       - CF_DNS_API_TOKEN_FILE=/run/secrets/cf_dns_api_token
       - DOMAINNAME_1
-      - DOCKER_API_VERSION=\${DOCKER_API_VERSION:-1.41}
     secrets:
       - cf_dns_api_token
       - basic_auth_credentials
@@ -405,7 +432,7 @@ crowdsec_write_compose_service() {
   ########## CROWDSEC ##########
   crowdsec:
     container_name: crowdsec
-    image: crowdsecurity/crowdsec:latest
+    image: crowdsecurity/crowdsec:${CROWDSEC_VERSION_PIN:-v1.8.1}
     security_opt:
       - no-new-privileges:true
     restart: unless-stopped
@@ -425,7 +452,7 @@ crowdsec_write_compose_service() {
   ########## CROWDSEC TRAEFIK BOUNCER ##########
   traefik-bouncer:
     container_name: traefik-bouncer
-    image: fbonalair/traefik-crowdsec-bouncer:latest
+    image: fbonalair/traefik-crowdsec-bouncer:0.5.0   # last release (2022); pinned so a hijacked :latest can't land
     security_opt:
       - no-new-privileges:true
     restart: unless-stopped
@@ -466,7 +493,7 @@ tinyauth_write_compose_service() {
   ########## TINYAUTH ##########
   tinyauth:
     container_name: tinyauth
-    image: ghcr.io/steveiliop56/tinyauth:\${TINYAUTH_VERSION_PIN:-v3}
+    image: ghcr.io/steveiliop56/tinyauth:\${TINYAUTH_VERSION_PIN:-v3.6.2}
     security_opt:
       - no-new-privileges:true
     restart: unless-stopped
@@ -510,7 +537,8 @@ EOF
 traefik_scaffold_chains() {
   local hostname="$1"
   local dockerdir="$2"
-  local auth_system="${TRAEFIK_AUTH_SYSTEM:-$(state_get '.traefik.auth_system // "tinyauth"')}"
+  local auth_system
+  auth_system=$(traefik_auth_system)
   local crowdsec_enabled="${TRAEFIK_CROWDSEC_ENABLED:-$(state_get '.traefik.crowdsec_enabled // false')}"
 
   local dst_dir="${dockerdir}/appdata/traefik3/rules/${hostname}"
@@ -747,7 +775,7 @@ traefik_setup_basic_auth() {
 
   if ! command -v htpasswd &>/dev/null; then
     log_sub "Installing apache2-utils for htpasswd..."
-    sudo apt-get install -y -q apache2-utils >> "${LOG_FILE:-/tmp/portless-install.log}" 2>&1 \
+    sudo apt-get install -y -q apache2-utils >> "${LOG_FILE}" 2>&1 \
       || die "Could not install apache2-utils. Run: sudo apt-get install apache2-utils"
   fi
 
@@ -795,7 +823,7 @@ tinyauth_setup_user() {
 
   if ! command -v htpasswd &>/dev/null; then
     log_sub "Installing apache2-utils for password hashing..."
-    sudo apt-get install -y -q apache2-utils >> "${LOG_FILE:-/tmp/portless-install.log}" 2>&1 \
+    sudo apt-get install -y -q apache2-utils >> "${LOG_FILE}" 2>&1 \
       || die "Could not install apache2-utils. Run: sudo apt-get install apache2-utils"
   fi
 
@@ -920,8 +948,8 @@ EOF
 
   log_sub "Starting Traefik with staging CA..."
   docker compose --env-file "$env_file" -f "$compose_file" up -d traefik \
-    >> "${LOG_FILE:-/tmp/portless-install.log}" 2>&1 \
-    || { log_error "Traefik failed to start — check ${LOG_FILE:-/tmp/portless-install.log}"; return 1; }
+    >> "${LOG_FILE}" 2>&1 \
+    || { log_error "Traefik failed to start — check ${LOG_FILE}"; return 1; }
 
   log_sub "Waiting for staging certificate (up to 5 minutes)..."
   local attempts=0
@@ -957,7 +985,7 @@ EOF
 
     log_sub "Restarting Traefik with production CA..."
     docker compose --env-file "$env_file" -f "$compose_file" up -d traefik \
-      >> "${LOG_FILE:-/tmp/portless-install.log}" 2>&1
+      >> "${LOG_FILE}" 2>&1
 
     log_ok "Traefik restarted — fetching production certificate now"
     log_info "Production cert may take 2-5 minutes. Check: https://traefik.${domain}"
@@ -987,7 +1015,8 @@ EOF
 # traefik_show_auth_guide — post-install guidance for the selected auth system
 #
 traefik_show_auth_guide() {
-  local auth_system="${TRAEFIK_AUTH_SYSTEM:-$(state_get '.traefik.auth_system // "none"')}"
+  local auth_system
+  auth_system=$(traefik_auth_system)
   local domain
   domain=$(state_get '.domain')
 
@@ -1104,6 +1133,21 @@ traefik_gen_rule() {
   [[ -n "$hostname" ]]  || die "Hostname not set in state."
   [[ -n "$dockerdir" ]] || die "DOCKERDIR not set in state."
 
+  # Upstream: the app's container on a shared Docker network (Traefik joins
+  # the stack's default network). Host-network apps and hand-added services
+  # without a snippet fall back to the LAN IP + host port.
+  local upstream_host upstream_port
+  upstream_host=$(app_upstream_host "$app")
+  if [[ "$upstream_host" == "$server_ip" ]]; then
+    upstream_port="$host_port"
+  else
+    upstream_port=$(app_service_port "$app" "$host_port")
+  fi
+  [[ "$upstream_host" =~ ^[A-Za-z0-9._-]+$ ]] \
+    || die "traefik_gen_rule: unexpected upstream host for ${app}: ${upstream_host}"
+  [[ "$upstream_port" =~ ^[0-9]+$ ]] \
+    || die "traefik_gen_rule: unexpected upstream port for ${app}: ${upstream_port}"
+
   # Determine which entrypoints to use
   local entrypoints
   if [[ "$access_mode" == "hybrid" ]]; then
@@ -1144,11 +1188,11 @@ $(for ep in ${entrypoints//,/ }; do echo "        - ${ep}"; done)
     ${app}-svc:
       loadBalancer:
         servers:
-          - url: "http://${server_ip}:${host_port}"
+          - url: "http://${upstream_host}:${upstream_port}"
         passHostHeader: true
 EOF
 
-  log_ok "Traefik rule: ${app} → https://${subdomain}.${domain} [${chain}]"
+  log_ok "Traefik rule: ${app} → https://${subdomain}.${domain} [${chain}] → ${upstream_host}:${upstream_port}"
   echo "$output"
 }
 

@@ -10,8 +10,7 @@ services:
     profiles: ["monitoring", "all"]
     networks:
       - default
-    ports:
-      - "$NODE_EXPORTER_PORT:9100"
+    #lan-port: "$NODE_EXPORTER_PORT:9100"  # not published; opt in with: ./manage.sh lan-ports on <app>
     volumes:
       - /proc:/host/proc:ro
       - /sys:/host/sys:ro

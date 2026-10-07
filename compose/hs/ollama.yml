@@ -10,8 +10,7 @@ services:
     profiles: ["ai", "all"]
     networks:
       - default
-    ports:
-      - "$OLLAMA_PORT:11434"
+    #lan-port: "$OLLAMA_PORT:11434"  # not published; opt in with: ./manage.sh lan-ports on <app>
     volumes:
       - $DOCKERDIR/appdata/ollama:/root/.ollama
       - /etc/localtime:/etc/localtime:ro

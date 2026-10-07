@@ -14,8 +14,8 @@ services:
     profiles: ["monitoring", "all"]
     networks:
       - default
-    ports:
-      - "$SCRUTINY_PORT:8080"
+    #lan-port: "$SCRUTINY_PORT:8080"  # not published; opt in with: ./manage.sh lan-ports on <app>
+    # ports:
       # InfluxDB admin (optional):
       # - "8086:8086"
     volumes:

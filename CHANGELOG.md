@@ -1,5 +1,192 @@
 # Changelog
 
+## [0.8.14] — 2026-10-07
+
+### ⚠️ Breaking — apps are no longer published on host ports
+
+Every app template used to publish its web UI on all interfaces
+(`"$RADARR_PORT:7878"`). That let anyone on the network reach
+`http://<server-ip>:<port>` and skip Traefik's auth middleware entirely, and
+because Docker programs iptables itself, `ufw` rules did not stop it. Traefik
+also *depended* on those published ports: its rules pointed at
+`http://<SERVER_LAN_IP>:<host-port>`.
+
+Now:
+
+- **Traefik routes to containers by name** (`http://radarr:7878`, using the
+  catalog's `APP_SERVICE_PORT`). Traefik joins the stack's `default` network
+  alongside `t3_proxy`. Host-network apps (Home Assistant, ESPHome,
+  Homebridge, GPTWOL, ZeroTier) and hand-added services without a snippet keep
+  the LAN-IP route.
+- **Newt (Pangolin) targets containers by name too** and now sits on
+  `default` + `t3_proxy`, and no longer on `socket_proxy`. A tunnel client that
+  the Pangolin server can point at arbitrary targets shouldn't be able to reach
+  the Docker API.
+- Each template keeps its old mapping as an inert marker,
+  `#lan-port: "$RADARR_PORT:7878"`. **To opt an app back into direct
+  `http://<ip>:<port>` access:**
+  ```bash
+  ./manage.sh lan-ports on radarr          # or: on all
+  ./manage.sh lan-ports bind 192.168.1.10  # LAN_BIND_IP — default 127.0.0.1 (this host only)
+  ./manage.sh regen && docker compose -f ~/docker/docker-compose-$(hostname).yml up -d
+  ```
+  Opted-in ports bind to `${LAN_BIND_IP:-127.0.0.1}`, never `0.0.0.0`, unless
+  you set it that way yourself. A published port still skips Traefik's auth, so
+  only the app's own login protects it.
+- LAN-only, non-HTTP services stay published but bind to
+  `${LAN_BIND_IP:-127.0.0.1}`: Mosquitto (1883, 9001), MariaDB, PostgreSQL,
+  Redis, Forgejo SSH (222) and the Dozzle agent (7007). Set `LAN_BIND_IP` to
+  your LAN IP if IoT devices / DB clients / remote Dozzle need them.
+- Still published on all interfaces, because the protocol needs it: Traefik
+  80/81/443/444, Pi-hole DNS 53 tcp/udp, Plex (32400 + GDM/DLNA/companion
+  ports; Plex clients and Plex remote access connect directly), qBittorrent and
+  Transmission peer ports (6881, 51413 tcp/udp), Resilio Sync peer port (55555)
+  and the WireGuard port of wg-easy (51820/udp). The Traefik dashboard port
+  (`$TRAEFIK_PORT:8080`) was dropped from `compose/hs/traefik.yml`.
+
+### Security — HIGH
+
+- **Cloud Commander exposed the whole host.** `compose/hs/cloud-commander.yml`
+  mounted host `/` read-only and `$DOCKERDIR` read-write behind an
+  unauthenticated, published port. Anyone who reached it could read
+  `.env`, `secrets/`, SSH keys and `/etc/shadow`, and could rewrite compose files
+  and Traefik rules. It now mounts only `$DATADIR` and `$DOWNLOADSDIR`, and
+  you reach it only through Traefik.
+- **Published app ports bypassed auth and ufw.** See the breaking change above.
+
+### Security — MEDIUM
+
+- **Shared default credentials.** 26 templates fell back to public defaults
+  when a variable was unset (`AUTHENTIK_SECRET_KEY:-changeme-…`, DB passwords
+  `:-changeme123`, Grafana/Gotify/Flame/Flowise/… admin passwords, Mealie's
+  `MyPassword`, an *empty* wg-easy password hash). `env.template` wrote
+  `changeme` for Grafana/Gotify, and the Radarr/Sonarr/Lidarr/Prowlarr API
+  keys, which the containers apply as their real API key, were literally
+  `CHANGE_ME` on every install. Templates now use `${VAR:?…}` (compose refuses to
+  start without a value). The new `lib/secrets.sh` generates a strong random
+  value for each one, in the format the app expects (60-char Authentik key,
+  64-hex Homarr key, `base64:` Laravel key, bcrypt hash for wg-easy, 32-hex
+  *arr keys). It runs at install, on `manage.sh add`, and on `manage.sh regen`,
+  and it never overwrites an existing value.
+- **Raw Docker socket mounts.** WUD, Flame, Netdata and the Dozzle agent now
+  use the read-only `socket-proxy` (`DOCKER_HOST` / `WUD_WATCHER_LOCAL_HOST`;
+  for Flame, set *Settings → Docker → host* to `socket-proxy:2375`). The
+  Authentik worker no longer mounts the socket at all, because it is only
+  needed for managed outposts (instructions are in the template). Watchtower
+  needs write access, so it gets its own `socket-proxy-rw` on a private
+  `internal` network that only it joins, instead of `POST=1` on the shared
+  proxy. DweebUI is a full container manager, so it keeps the socket, with a
+  comment saying plainly that `:ro` on a socket does not restrict the API. The
+  shared proxy in `compose/hs/socket-proxy.yml` is now `POST=0` and `:ro`. The
+  generated proxy gains GET-only `IMAGES=1`/`INFO=1` (WUD, Dozzle, Portainer
+  need them) and `read_only: true`.
+- **Mutable tags on security-critical images.** Pinned to versions:
+  Traefik `v3.7.14`, socket-proxy `3.4.6`, TinyAuth `v3.6.2` (last v3 release;
+  v4+/v5 changed the config format), Authentik `2026.8.3`, Newt `1.18.1`,
+  CrowdSec `v1.8.1`, traefik-crowdsec-bouncer `0.5.0`, and on the VPS Pangolin
+  `ee-1.24.0`, Gerbil `1.5.2`, Traefik `v3.7.14`, badger `v1.7.0` (the set
+  Pangolin's own installer deploys for 1.24). Home-server pins are
+  `*_VERSION_PIN` variables in `.env`. App images stay on `:latest`, which is
+  the project's stated convention (`docs/adding-apps.md`).
+- **`curl https://get.docker.com | sh` as root** on Headscale/Netbird/Pangolin
+  VPSes is replaced by Docker's signed apt (or dnf) repository: keyring plus
+  `signed-by`. The repo key's fingerprint
+  (`9DC8 5822 9FC7 DD38 854A E2D8 8D81 803C 0EBF CD88`) is checked before it is
+  trusted. The shared logic is in `templates/install-docker.sh`, and
+  `vps-init.sh` carries the same logic inline.
+- **`NOPASSWD:ALL` for the Pangolin deploy user.** Sudo is now scoped to
+  `docker` plus a root-owned `/usr/local/sbin/portless-vps-init`, which is
+  installed while still connected as root. The rule is validated with
+  `visudo -c` before it goes live, and the deploy user owns `/opt/pangolin`.
+  Docker access on its own is still root-equivalent, so this narrows unrelated
+  sudo use; it is not a sandbox. Disabling root SSH login now actually works:
+  it used to run as the new user without sudo, so it always failed with only a
+  warning.
+
+### Security — LOW
+
+- `render_template`: the replacement is now quoted. Under bash 5.2's default
+  `patsub_replacement`, a `&` in a value (passwords!) expanded to the matched
+  `{KEY}` text, so `a&b` became `a{KEY}b`. Reproduced on bash 5.2 before and
+  after the fix.
+- `.env` is rendered under `umask 077` instead of being world-readable until
+  the later `chmod 600`. `backup_file` now uses `cp -p`, because `.env.bak.*`
+  copies were created world-readable.
+- The Cloudflare API token is no longer in curl's argv (visible to every local
+  user via `ps`). It is passed as `-H @<(…)` from a builtin `printf`. This
+  applies to install.sh token validation, `cf_init` and `_cf_api`.
+- Pangolin setup-output redaction used `sed -e "s/<password>/…/"`, which put
+  the admin password in sed's argv. It is now a pure-bash literal substitution.
+- Fixed `/tmp` paths: VPS-side uploads (`portless-vps-init.sh`,
+  `pangolin-cfg.json`, every `.cjs` helper) now go to a per-run
+  `mktemp -d` directory with mode 700 (`_pang_remote_mktemp` / `_pang_run_cjs`).
+  The install log moved from `/tmp/portless-install.log` to
+  `~/.local/state/portless/install.log` (mode 700 dir), the migration drop
+  folder moved from `/tmp/portless-migration` to `~/portless-migration` (mode
+  700), and the local Pangolin stderr capture uses `mktemp`.
+- `api.insecure: true` / `dashboard: true` in the Pangolin VPS Traefik config
+  are now `false`.
+- Auth defaults disagreed: `install.sh` assumed `tinyauth` when writing the
+  compose file but `none` when creating secrets. Worse, `lib/traefik.sh`
+  defaulted `TRAEFIK_AUTH_SYSTEM=tinyauth` at source time, so `manage.sh`
+  ignored the user's actual choice. There is now one resolver,
+  `traefik_auth_system()`, with one default.
+
+### Fixed — found along the way
+
+- **`manage.sh pangolin fix-all --dry-run` applied the fixes anyway**, because
+  the flag was read from the wrong position (`$3` instead of `$2`). The same
+  bug affected `fix-404`. Separately, the 0.8.13 `--force` flag for
+  `fix_pangolin.cjs` couldn't be passed through at all. Both now work:
+  `fix-all [--dry-run|--force]`.
+- **`manage.sh add` retry duplicated the service.** Since 0.8.13 marks the
+  app installed only at the end, a retry after a failure appended the compose
+  snippet a second time and broke the YAML. Appending is now idempotent.
+- **Snippets with named volumes broke the compose file.** Authentik, Immich,
+  Gamevault, Paperless-ngx and Prometheus end with a top-level `volumes:`
+  block, which was spliced into the middle of `services:`, so every app added
+  after them became a "volume". Those blocks are now hoisted into the
+  generated header. Volume names are unchanged, so existing data is kept.
+- Install, `manage.sh add` and `regen` share one snippet appender
+  (`compose_append_app_snippet`) instead of three copies.
+- `DOCKER_API_VERSION=1.41` is no longer forced on Traefik. Docker Engine 29.0
+  raised the minimum API version to 1.44 (a later 29.x release lowered it back
+  to 1.40), so the forced value broke Traefik's Docker provider on some
+  engines. Traefik negotiates the version itself.
+- `.gitattributes` forces LF, so a Windows clone with `core.autocrlf=true`
+  doesn't check out CRLF shell scripts.
+
+### Upgrade notes (existing installs)
+
+1. `git pull`, then `./manage.sh regen` (this rewrites the compose file and
+   Traefik rules, and generates any newly required secrets), then
+   `docker compose -f ~/docker/docker-compose-$(hostname).yml up -d --remove-orphans`.
+2. **If you open apps by `http://<ip>:<port>`**, that stops working. Use
+   `https://<app>.<domain>`, or opt specific apps back in with
+   `./manage.sh lan-ports on <app>` plus `./manage.sh lan-ports bind <LAN-IP>`
+   before running `regen`.
+3. **Pangolin users:** resources registered before 0.8.14 target
+   `<LAN-IP>:<port>`, which no longer answers once ports are unpublished. For
+   each exposed app, re-register it with
+   `./manage.sh pangolin remove <app> && ./manage.sh pangolin add <app>`, then
+   re-apply `./manage.sh pangolin auth <app> on|off`. Alternatively, keep the
+   old routing with `lan-ports on <app>` + `lan-ports bind <LAN-IP>`.
+4. **Existing `.env` values are never rotated.** If `regen` warns that a value
+   is "still the old public default" (`changeme`, `CHANGE_ME`, …), change the
+   password inside the app first, then update `.env` to match. Most of these
+   are only read when the app's database is first initialised. For the *arr
+   API keys, set a new key in `.env`, restart the app, and update anything
+   that calls its API (Prowlarr, Overseerr/Jellyseerr, Notifiarr, …).
+5. `.env` keeps any old `TRAEFIK_VERSION_PIN=3.3` / `TINYAUTH_VERSION_PIN=v3`.
+   Bump them to `v3.7.14` / `v3.6.2` (and add `SOCKET_PROXY_VERSION_PIN`,
+   `CROWDSEC_VERSION_PIN`, `AUTHENTIK_VERSION_PIN`, `NEWT_VERSION_PIN` if you
+   want to control those too; the templates have the same defaults).
+6. Flame: set *Settings → Docker → Docker host* to `socket-proxy:2375`.
+   Authentik managed outposts: see the comment in `compose/hs/authentik.yml`.
+7. VPSes provisioned by earlier versions keep their `NOPASSWD:ALL` sudoers
+   file. To scope it, replace `/etc/sudoers.d/90-portless-<user>` with the rule
+   in `lib/pangolin.sh` (search for `PORTLESS_DEPLOY`).
+
 ## [0.8.13] — 2026-07-16
 
 ### Fixed — critical: `_check_resume` could silently abort the entire installer

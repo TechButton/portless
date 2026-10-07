@@ -10,8 +10,7 @@ services:
     profiles: ["productivity", "all"]
     networks:
       - default
-    ports:
-      - "$VIKUNJA_PORT:3456"
+    #lan-port: "$VIKUNJA_PORT:3456"  # not published; opt in with: ./manage.sh lan-ports on <app>
     volumes:
       - $DOCKERDIR/appdata/vikunja:/app/vikunja/files
       - /etc/localtime:/etc/localtime:ro

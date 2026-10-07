@@ -9,8 +9,7 @@ services:
     profiles: ["apps", "all"]
     networks:
       - default
-    ports:
-      - "$STIRLINGPDF_PORT:8080"
+    #lan-port: "$STIRLINGPDF_PORT:8080"  # not published; opt in with: ./manage.sh lan-ports on <app>
     volumes:
       - $DOCKERDIR/appdata/stirling-pdf/trainingData:/usr/share/tessdata # Required for extra OCR languages
       - $DOCKERDIR/appdata/stirling-pdf/extraConfigs:/configs

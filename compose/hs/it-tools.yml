@@ -9,6 +9,5 @@ services:
     profiles: ["apps", "all"]
     networks:
       - default
-    ports:
-      - "$ITTOOLS_PORT:80"
+    #lan-port: "$ITTOOLS_PORT:80"  # not published; opt in with: ./manage.sh lan-ports on <app>
     # DOCKER-LABELS-PLACEHOLDER

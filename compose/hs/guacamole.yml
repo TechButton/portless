@@ -10,8 +10,7 @@ services:
     profiles: ["network", "all"]
     networks:
       - default
-    ports:
-      - "$GUACAMOLE_PORT:8080"
+    #lan-port: "$GUACAMOLE_PORT:8080"  # not published; opt in with: ./manage.sh lan-ports on <app>
     depends_on:
       - guacd
     volumes:

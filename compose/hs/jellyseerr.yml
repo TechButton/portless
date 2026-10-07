@@ -10,8 +10,7 @@ services:
     profiles: ["requests", "all"]
     networks:
       - default
-    ports:
-      - "$JELLYSEERR_PORT:5055"
+    #lan-port: "$JELLYSEERR_PORT:5055"  # not published; opt in with: ./manage.sh lan-ports on <app>
     volumes:
       - $DOCKERDIR/appdata/jellyseerr:/app/config
       - /etc/localtime:/etc/localtime:ro

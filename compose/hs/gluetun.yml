@@ -15,8 +15,8 @@ services:
       - NET_ADMIN
     devices:
       - /dev/net/tun
-    ports:
-      - $QBITTORRENTVPN_PORT:8080 # qBittorrent available at http://DOCKER-HOST-IP:$QBITTORRENTVPN_PORT
+    #lan-port: "$QBITTORRENTVPN_PORT:8080"  # not published; opt in with: ./manage.sh lan-ports on <app>
+    # ports:
       # - 8888:8888/tcp # HTTP proxy
       # - 8388:8388/tcp # Shadowsocks
       # - 8388:8388/udp # Shadowsocks

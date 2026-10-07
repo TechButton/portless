@@ -11,7 +11,7 @@ services:
     networks:
       - default
     ports:
-      - "$MARIADB_PORT:3306"
+      - "${LAN_BIND_IP:-127.0.0.1}:$MARIADB_PORT:3306"
     volumes:
       - $DOCKERDIR/appdata/mariadb:/config
       - /etc/localtime:/etc/localtime:ro
@@ -19,8 +19,8 @@ services:
       TZ: $TZ
       PUID: $PUID
       PGID: $PGID
-      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-changeme123}
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?MYSQL_ROOT_PASSWORD must be set in .env}
       MYSQL_DATABASE: ${MYSQL_DATABASE:-portless}
       MYSQL_USER: ${MYSQL_USER:-portless}
-      MYSQL_PASSWORD: ${MYSQL_PASSWORD:-changeme123}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:?MYSQL_PASSWORD must be set in .env}
     # DOCKER-LABELS-PLACEHOLDER

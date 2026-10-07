@@ -32,7 +32,7 @@ APP_REQUIRES_VOLUMES="appdata"
 | `APP_DESCRIPTION` | One-line description for the wizard | `Movie manager` |
 | `APP_CATEGORY` | Category group for wizard display | `arr` |
 | `APP_PORT_VAR` | Variable name in .env | `RADARR_PORT` |
-| `APP_DEFAULT_HOST_PORT` | Default host port | `7878` |
+| `APP_DEFAULT_HOST_PORT` | Default host port (only used for `lan-ports` opt-in and host-network apps) | `7878` |
 | `APP_SERVICE_PORT` | Internal container port | `7878` |
 | `APP_DEFAULT_SUBDOMAIN` | Default subdomain prefix | `movies` |
 | `APP_AUTH` | Auth middleware to use | `tinyauth` |
@@ -67,13 +67,27 @@ Create `compose/<hostname>/<appname>.yml` (or `compose/<appname>.yml` for any ho
       - PUID=${PUID}
       - PGID=${PGID}
       - TZ=${TZ}
-    ports:
-      - "${MYAPP_PORT}:8123"
-    labels:
-      - "traefik.enable=true"
+      - MYAPP_SECRET=${MYAPP_SECRET:?MYAPP_SECRET must be set in .env}
+    #lan-port: "${MYAPP_PORT}:8123"  # not published; opt in with: ./manage.sh lan-ports on <app>
 ```
 
 **Important:** The compose snippet should NOT include the `services:` header — it's just the service block. The portless `manage.sh add` command appends it to your main compose file.
+
+**Don't publish the web UI port.** Since 0.8.14, Traefik reaches apps by `container_name` on the
+Docker network, using `APP_SERVICE_PORT` from the catalog — a `ports:` entry would let anyone on
+the network skip Traefik's auth middleware (and Docker's iptables rules bypass ufw). Write the
+mapping as a `#lan-port:` marker instead; `./manage.sh lan-ports on <app>` turns it into a real
+`ports:` entry bound to `${LAN_BIND_IP:-127.0.0.1}`. Only publish ports that genuinely can't go
+through Traefik (DNS, BitTorrent peer ports, WireGuard), and bind LAN-only protocols (MQTT,
+databases, git-over-SSH) to `${LAN_BIND_IP:-127.0.0.1}` rather than all interfaces.
+
+**Secrets:** reference passwords / keys as `${NAME:?...}` — never with a `:-changeme` fallback.
+The installer and `manage.sh add` generate a random value for every `${VAR:?}` whose name
+contains `PASS`, `SECRET`, `KEY`, `TOKEN` or `HASH` (see `lib/secrets.sh` for special formats).
+Keep `:?` for secrets only.
+
+**Named volumes:** a top-level `volumes:` block at the end of the snippet is fine — it is hoisted
+into the generated compose file's header rather than spliced in with the service.
 
 ### Using media directories
 
@@ -167,22 +181,28 @@ security_opt:
   - no-new-privileges:true
 ```
 
-For apps that need Docker socket access (like Portainer, Dozzle):
+For apps that need Docker API access (like Portainer, Dozzle), connect to the read-only
+socket-proxy instead of mounting the socket:
 ```yaml
-volumes:
-  - /var/run/docker.sock:/var/run/docker.sock:ro
-# Or better — connect to socket-proxy:
 networks:
+  - default
   - socket_proxy
+environment:
+  - DOCKER_HOST=tcp://socket-proxy:2375
 ```
+Don't mount `/var/run/docker.sock` directly — `:ro` on a socket mount does **not** restrict the
+Docker API; whoever controls the container controls the host. The shared proxy is GET-only
+(`POST=0`); if an app truly needs write access, give it a dedicated proxy on a private network
+(see `compose/hs/watchtower.yml`).
 
 ### Multiple Ports
 
-If your app exposes multiple ports:
+If your app exposes extra ports, mark the web UI as `#lan-port:` and keep only the ports that
+must be reachable directly:
 ```yaml
 ports:
-  - "${MYAPP_PORT}:8123"
-  - "${MYAPP_EXTRA_PORT}:9123"
+  #lan-port: "${MYAPP_PORT}:8123"  # not published; opt in with: ./manage.sh lan-ports on <app>
+  - "${LAN_BIND_IP:-127.0.0.1}:${MYAPP_EXTRA_PORT}:9123"
 ```
 
 Add both to your `.env` template and catalog file.

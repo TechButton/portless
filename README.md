@@ -2,7 +2,7 @@
 
 An interactive setup wizard and management CLI for a self-hosted media stack. No port forwarding, no exposed home IP, no router changes required.
 
-[![Version](https://img.shields.io/badge/version-0.8.13-blue.svg)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-0.8.14-blue.svg)](CHANGELOG.md)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![Buy Me a Coffee](https://img.shields.io/badge/Buy%20Me%20a%20Coffee-support-yellow?logo=buy-me-a-coffee)](https://buymeacoffee.com/techbutton)
 
@@ -116,8 +116,24 @@ Three credible attack paths were modelled:
 
 **Residual risks accepted (homelab threat model):**
 - Secrets remain plaintext in `state.json` (chmod 600; recommend `age`-based encryption for high-sensitivity deployments)
-- Image digest pinning is documented but not enforced (would require per-release updates to templates)
+- Image digest pinning is documented but not enforced (would require per-release updates to templates) — *since 0.8.14 the security-critical images are pinned to versions; app images still track `:latest`*
 - VPS SSH defaults to root user (non-root deployment documented as a recommended hardening step)
+
+---
+
+#### v0.8.14 — Exposure, secrets and supply-chain review
+
+Focused on what an attacker on the LAN (or the internet, where ports are forwarded) can reach without going through Traefik, and on credentials that were identical across every install. Full detail in [CHANGELOG.md](CHANGELOG.md#0814--2026-10-07).
+
+| Severity | Finding | Fix |
+|----------|---------|-----|
+| 🔴 High | Every app template published its port on `0.0.0.0` — `http://<server-ip>:<port>` skipped Traefik's auth chain entirely, and Docker's iptables rules bypass ufw | Apps are no longer published. Traefik and Newt reach them by container name over Docker networks. Opt individual apps back in with `./manage.sh lan-ports on <app>` (binds to `LAN_BIND_IP`, default `127.0.0.1`) |
+| 🔴 High | Cloud Commander mounted host `/` and `$DOCKERDIR` (read-write) behind a published, unauthenticated port | Mounts scoped to `$DATADIR` / `$DOWNLOADSDIR`; reached only through Traefik |
+| 🟡 Med | 26 templates fell back to public defaults (`changeme…`, `MyPassword`, or empty — incl. `AUTHENTIK_SECRET_KEY` and DB passwords); the *arr API keys were literally `CHANGE_ME` on every install | Templates use `${VAR:?}`; `lib/secrets.sh` generates a unique value per install |
+| 🟡 Med | Raw `docker.sock` mounts; shared socket-proxy template had `POST=1`; Newt (tunnel client) sat on the socket-proxy network | Routed through the read-only proxy where supported; Watchtower gets its own write proxy on a private network; Newt moved off `socket_proxy` |
+| 🟡 Med | Traefik, socket-proxy, TinyAuth, Authentik, Pangolin/Gerbil/Newt and CrowdSec on mutable tags | Pinned to specific versions (`*_VERSION_PIN` in `.env`) |
+| 🟡 Med | `curl get.docker.com \| sh` as root on VPSes; deploy user got `NOPASSWD:ALL` | Docker's signed apt/dnf repo with key-fingerprint check; sudo scoped to docker + the init script |
+| 🟢 Low | `&` in template values mangled by bash 5.2; `.env` briefly world-readable; CF token and Pangolin password in argv; fixed `/tmp` paths; `api.insecure: true` on the VPS Traefik; inconsistent auth defaults | All fixed |
 
 ---
 
@@ -207,6 +223,11 @@ Before switching to production certs, the installer runs a **staging certificate
 ./manage.sh logs sonarr             # Tail container logs
 ./manage.sh regen                   # Regenerate compose + Traefik rules from state
 
+# Direct access (apps are only reachable through Traefik by default)
+./manage.sh lan-ports               # Which apps are published on host ports
+./manage.sh lan-ports on jellyfin   # Opt an app back into http://<ip>:<port>
+./manage.sh lan-ports bind 192.168.1.10   # Address those ports bind to (default 127.0.0.1)
+
 # Security
 ./manage.sh security crowdsec-setup # Generate CrowdSec bouncer API key
 ./manage.sh security auth           # Change auth layer (TinyAuth / Basic Auth)
@@ -237,7 +258,8 @@ portless/
 ├── portless-answers.sh.example   # Template for headless/unattended installs
 ├── lib/
 │   ├── common.sh                 # Logging, prompts, helpers
-│   ├── docker.sh                 # Docker installer
+│   ├── docker.sh                 # Docker installer, app snippet assembly / upstreams
+│   ├── secrets.sh                # Per-install app secrets (${VAR:?} in templates)
 │   ├── mount.sh                  # NFS / SMB / local data directory setup
 │   ├── traefik.sh                # Traefik wizard, compose gen, rule generator
 │   ├── state.sh                  # State file (JSON via jq)
@@ -253,6 +275,7 @@ portless/
 ├── compose/hs/                   # Docker Compose service snippets
 ├── templates/
 │   ├── env.template              # .env template
+│   ├── install-docker.sh         # Docker from the signed apt/dnf repo (VPS setups)
 │   ├── traefik/                  # Traefik rule templates
 │   │   ├── app-noauth.yml.tmpl
 │   │   ├── app-tinyauth.yml.tmpl

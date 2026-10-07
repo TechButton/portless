@@ -2,7 +2,7 @@ services:
   # Authentik - Identity Provider and SSO
   # https://github.com/goauthentik/authentik
   authentik-server:
-    image: ghcr.io/goauthentik/server:latest
+    image: ghcr.io/goauthentik/server:${AUTHENTIK_VERSION_PIN:-2026.8.3}  # pinned: security-critical (identity provider)
     container_name: authentik-server
     command: server
     security_opt:
@@ -11,8 +11,7 @@ services:
     profiles: ["security", "all"]
     networks:
       - default
-    ports:
-      - "$AUTHENTIK_PORT:9000"
+    #lan-port: "$AUTHENTIK_PORT:9000"  # not published; opt in with: ./manage.sh lan-ports on <app>
     volumes:
       - $DOCKERDIR/appdata/authentik/media:/media
       - $DOCKERDIR/appdata/authentik/templates:/templates
@@ -26,13 +25,13 @@ services:
       AUTHENTIK_POSTGRESQL__HOST: authentik-postgresql
       AUTHENTIK_POSTGRESQL__USER: authentik
       AUTHENTIK_POSTGRESQL__NAME: authentik
-      AUTHENTIK_POSTGRESQL__PASSWORD: ${AUTHENTIK_PG_PASSWORD:-changeme123}
-      AUTHENTIK_SECRET_KEY: ${AUTHENTIK_SECRET_KEY:-changeme-use-a-50-char-random-string}
+      AUTHENTIK_POSTGRESQL__PASSWORD: ${AUTHENTIK_PG_PASSWORD:?AUTHENTIK_PG_PASSWORD must be set in .env}
+      AUTHENTIK_SECRET_KEY: ${AUTHENTIK_SECRET_KEY:?AUTHENTIK_SECRET_KEY must be set in .env}
     # DOCKER-LABELS-PLACEHOLDER
 
   # Authentik Worker
   authentik-worker:
-    image: ghcr.io/goauthentik/server:latest
+    image: ghcr.io/goauthentik/server:${AUTHENTIK_VERSION_PIN:-2026.8.3}  # pinned: security-critical (identity provider)
     container_name: authentik-worker
     command: worker
     security_opt:
@@ -41,8 +40,12 @@ services:
     profiles: ["security", "all"]
     networks:
       - default
+    # No Docker socket by default. The socket is only needed for Authentik's
+    # "managed outposts" Docker integration. If you want that, add a Docker
+    # integration in the Authentik UI pointing at tcp://socket-proxy:2375 and
+    # put this container on the socket_proxy network — never mount the raw
+    # socket (it is root-equivalent on the host, :ro or not).
     volumes:
-      - /var/run/docker.sock:/var/run/docker.sock
       - $DOCKERDIR/appdata/authentik/media:/media
       - $DOCKERDIR/appdata/authentik/certs:/certs
       - /etc/localtime:/etc/localtime:ro
@@ -55,8 +58,8 @@ services:
       AUTHENTIK_POSTGRESQL__HOST: authentik-postgresql
       AUTHENTIK_POSTGRESQL__USER: authentik
       AUTHENTIK_POSTGRESQL__NAME: authentik
-      AUTHENTIK_POSTGRESQL__PASSWORD: ${AUTHENTIK_PG_PASSWORD:-changeme123}
-      AUTHENTIK_SECRET_KEY: ${AUTHENTIK_SECRET_KEY:-changeme-use-a-50-char-random-string}
+      AUTHENTIK_POSTGRESQL__PASSWORD: ${AUTHENTIK_PG_PASSWORD:?AUTHENTIK_PG_PASSWORD must be set in .env}
+      AUTHENTIK_SECRET_KEY: ${AUTHENTIK_SECRET_KEY:?AUTHENTIK_SECRET_KEY must be set in .env}
 
   # PostgreSQL for Authentik
   authentik-postgresql:
@@ -73,7 +76,7 @@ services:
     environment:
       TZ: $TZ
       POSTGRES_USER: authentik
-      POSTGRES_PASSWORD: ${AUTHENTIK_PG_PASSWORD:-changeme123}
+      POSTGRES_PASSWORD: ${AUTHENTIK_PG_PASSWORD:?AUTHENTIK_PG_PASSWORD must be set in .env}
       POSTGRES_DB: authentik
 
   # Redis for Authentik

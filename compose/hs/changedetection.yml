@@ -10,8 +10,7 @@ services:
     profiles: ["management", "all"]
     networks:
       - default
-    ports:
-      - "$CHANGEDETECTION_PORT:5000"
+    #lan-port: "$CHANGEDETECTION_PORT:5000"  # not published; opt in with: ./manage.sh lan-ports on <app>
     volumes:
       - $DOCKERDIR/appdata/changedetection:/datastore
       - /etc/localtime:/etc/localtime:ro

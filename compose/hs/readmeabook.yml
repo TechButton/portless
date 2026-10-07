@@ -9,8 +9,7 @@ services:
     profiles: ["media", "all"]
     networks:
       - default
-    ports:
-      - "$READMEABOOK_PORT:3030"
+    #lan-port: "$READMEABOOK_PORT:3030"  # not published; opt in with: ./manage.sh lan-ports on <app>
     volumes:
       - $DOCKERDIR/appdata/readmeabook/config:/app/config
       - $DOCKERDIR/appdata/readmeabook/cache:/app/cache

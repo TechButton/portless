@@ -9,8 +9,7 @@ services:
     profiles: ["media", "starr", "all"]
     networks:
       - default
-    ports:
-      - "$BAZARR_PORT:6767"
+    #lan-port: "$BAZARR_PORT:6767"  # not published; opt in with: ./manage.sh lan-ports on <app>
     volumes:
       - $DOCKERDIR/appdata/bazarr:/config
       - $MOVIES_DIR:/data/movies

@@ -20,5 +20,5 @@ http:
     {SERVICE}-svc:
       loadBalancer:
         servers:
-          - url: "http://{SERVER_LAN_IP}:{PORT}"
+          - url: "http://{UPSTREAM_HOST}:{PORT}  # app container name + container port (0.8.14+)"
         passHostHeader: true

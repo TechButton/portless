@@ -10,8 +10,7 @@ services:
     profiles: ["security", "all"]
     networks:
       - default
-    ports:
-      - "$AUTHELIA_PORT:9091"
+    #lan-port: "$AUTHELIA_PORT:9091"  # not published; opt in with: ./manage.sh lan-ports on <app>
     volumes:
       - $DOCKERDIR/appdata/authelia:/config
       - /etc/localtime:/etc/localtime:ro

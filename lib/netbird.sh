@@ -250,14 +250,14 @@ netbird_install_vps() {
   log_sub "Installing Docker and starting Netbird stack..."
   local done_marker
   # shellcheck disable=SC2087
-  done_marker=$(_nb_ssh 'bash -s' <<'REMOTE'
+  # templates/install-docker.sh is prepended to the remote script: it
+  # installs Docker from Docker's signed apt/dnf repo (key fingerprint
+  # checked) instead of piping get.docker.com straight into a root shell.
+  done_marker=$( { cat "$(dirname "${BASH_SOURCE[0]}")/../templates/install-docker.sh"; cat <<'REMOTE'
 set -euo pipefail
 
-# Install Docker if missing
-if ! command -v docker &>/dev/null; then
-  curl -fsSL https://get.docker.com | sh
-  systemctl enable --now docker
-fi
+# Install Docker if missing (signed package repo — see templates/install-docker.sh)
+portless_install_docker
 
 # Firewall
 if command -v ufw &>/dev/null; then
@@ -277,7 +277,7 @@ docker compose up -d
 sleep 8
 echo "NETBIRD_STARTED"
 REMOTE
-)
+} | _nb_ssh 'bash -s')
 
   echo "$done_marker" | grep -q "NETBIRD_STARTED" \
     || die "Netbird failed to start on VPS — check the VPS logs"

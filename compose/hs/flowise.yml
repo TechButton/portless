@@ -10,8 +10,7 @@ services:
     profiles: ["ai", "all"]
     networks:
       - default
-    ports:
-      - "$FLOWISE_PORT:3000"
+    #lan-port: "$FLOWISE_PORT:3000"  # not published; opt in with: ./manage.sh lan-ports on <app>
     volumes:
       - $DOCKERDIR/appdata/flowise:/root/.flowise
       - /etc/localtime:/etc/localtime:ro
@@ -20,5 +19,5 @@ services:
       TZ: $TZ
       PORT: "3000"
       FLOWISE_USERNAME: ${FLOWISE_USERNAME:-admin}
-      FLOWISE_PASSWORD: ${FLOWISE_PASSWORD:-changeme}
+      FLOWISE_PASSWORD: ${FLOWISE_PASSWORD:?FLOWISE_PASSWORD must be set in .env}
     # DOCKER-LABELS-PLACEHOLDER

@@ -8,13 +8,16 @@ services:
       - no-new-privileges:true
     restart: unless-stopped
     profiles: ["management", "all"]
+    depends_on:
+      - socket-proxy-rw
     networks:
-      - default
+      - default          # registry access (image pulls)
+      - socket_proxy_rw  # Docker API via the write-capable proxy below
     volumes:
-      - /var/run/docker.sock:/var/run/docker.sock
       - /etc/localtime:/etc/localtime:ro
     environment:
       TZ: $TZ
+      DOCKER_HOST: tcp://socket-proxy-rw:2375
       WATCHTOWER_CLEANUP: "true"
       WATCHTOWER_INCLUDE_STOPPED: "false"
       WATCHTOWER_REVIVE_STOPPED: "false"
@@ -23,3 +26,42 @@ services:
       # Send notifications to Gotify:
       # WATCHTOWER_NOTIFICATION_URL: "gotify://gotify:80/token/YOURTOKEN"
     # DOCKER-LABELS-PLACEHOLDER
+
+  # Write-capable Docker socket proxy used ONLY by Watchtower.
+  # Watchtower has to pull images and recreate containers, which needs POST.
+  # Rather than turning POST on in the shared socket-proxy (that every
+  # dashboard/log viewer can reach), this second instance sits on its own
+  # internal network (socket_proxy_rw, no egress) that only Watchtower joins.
+  # Tradeoff: POST /containers/create is still root-equivalent on the host —
+  # this limits WHO can reach it, not what it can do.
+  socket-proxy-rw:
+    image: lscr.io/linuxserver/socket-proxy:${SOCKET_PROXY_VERSION_PIN:-3.4.6}
+    container_name: socket-proxy-rw
+    security_opt:
+      - no-new-privileges:true
+    restart: unless-stopped
+    networks:
+      - socket_proxy_rw
+    read_only: true
+    tmpfs:
+      - /run
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    environment:
+      - POST=1
+      - CONTAINERS=1
+      - IMAGES=1
+      - NETWORKS=1
+      - VOLUMES=1
+      - INFO=1
+      - VERSION=1
+      - PING=1
+      - EVENTS=1
+      - ALLOW_START=1
+      - ALLOW_STOP=1
+      - ALLOW_RESTARTS=1
+      - EXEC=0
+      - BUILD=0
+      - SECRETS=0
+      - AUTH=0
+      - SYSTEM=0

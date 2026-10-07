@@ -12,8 +12,8 @@ services:
     user: $PUID:$PGID
     devices:
       - /dev/dri:/dev/dri # for hardware transcoding
-    ports:
-      - "$JELLYFIN_PORT:8096"
+    #lan-port: "$JELLYFIN_PORT:8096"  # not published; opt in with: ./manage.sh lan-ports on <app>
+    # ports:
       # - "8920:8920" # Emby also uses same port if running both
     environment:
       UMASK_SET: 022

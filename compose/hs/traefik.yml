@@ -2,7 +2,7 @@ services:
   # Traefik 3 - Reverse Proxy
   traefik:
     container_name: traefik
-    image: traefik:3.3
+    image: traefik:${TRAEFIK_VERSION_PIN:-v3.7.14}  # pinned: security-critical
     security_opt:
       - no-new-privileges:true
     restart: unless-stopped
@@ -13,6 +13,7 @@ services:
       t3_proxy:
         ipv4_address: 192.168.90.254 # You can specify a static IP
       socket_proxy:
+      default: # reach app containers by name (apps are no longer published on host ports)
     command: # CLI arguments
       - --global.checkNewVersion=true
       - --global.sendAnonymousUsage=false
@@ -75,7 +76,6 @@ services:
       - "81:81"
       - "443:443"
       - "444:444"
-      - "$TRAEFIK_PORT:8080"
     volumes:
       - $DOCKERDIR/appdata/traefik3/rules/$HOSTNAME:/rules
       # - /var/run/docker.sock:/var/run/docker.sock:ro # Use Docker Socket Proxy instead for improved security

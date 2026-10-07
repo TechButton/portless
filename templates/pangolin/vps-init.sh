@@ -15,7 +15,8 @@
 #   8. Sets correct timezone
 #   9. Prints VPS_INIT_DONE on success
 #
-# Usage: bash /tmp/portless-vps-init.sh
+# Usage: sudo bash portless-vps-init.sh   (portless uploads it to a private mktemp dir,
+#        or installs it root-owned at /usr/local/sbin/portless-vps-init for a scoped deploy user)
 #
 # Environment variables (optional):
 #   VPS_SSH_PORT   — SSH port to allow in firewall (default: 22)
@@ -235,8 +236,42 @@ if [[ "${SKIP_DOCKER}" == "1" ]] || has_cmd docker; then
   docker --version
 else
   if [[ "$PKG_MGR" == "apt-get" ]]; then
-    # Official Docker install via convenience script (handles all Debian-family distros)
-    curl -fsSL https://get.docker.com | $SUDO sh
+    # Docker's signed apt repository (keyring + signed-by), with the repo key's
+    # fingerprint checked against Docker's published one. Replaces piping
+    # get.docker.com into a root shell. Same logic as templates/install-docker.sh
+    # (this script is uploaded as a single file, so it can't source that one).
+    DOCKER_GPG_FPR="9DC858229FC7DD38854AE2D88D81803C0EBFCD88"
+    # shellcheck disable=SC1091
+    . /etc/os-release
+    case "${ID:-}" in
+      ubuntu|debian) DOCKER_REPO_OS="$ID" ;;
+      *) case " ${ID_LIKE:-} " in
+           *" ubuntu "*) DOCKER_REPO_OS="ubuntu" ;;
+           *) DOCKER_REPO_OS="debian" ;;
+         esac ;;
+    esac
+    if [[ "$DOCKER_REPO_OS" == "ubuntu" ]]; then
+      DOCKER_CODENAME="${UBUNTU_CODENAME:-${VERSION_CODENAME:-}}"
+    else
+      DOCKER_CODENAME="${VERSION_CODENAME:-}"
+    fi
+    [[ -n "$DOCKER_CODENAME" ]] || die "Cannot determine distro codename for the Docker repo"
+    $PKG_INSTALL ca-certificates curl gnupg
+    $SUDO install -m 0755 -d /etc/apt/keyrings
+    DOCKER_KEY_TMP=$(mktemp)
+    curl -fsSL "https://download.docker.com/linux/${DOCKER_REPO_OS}/gpg" -o "$DOCKER_KEY_TMP"
+    DOCKER_FPRS=$(gpg --show-keys --with-colons "$DOCKER_KEY_TMP" 2>/dev/null | awk -F: '$1 == "fpr" { print $10 }') || DOCKER_FPRS=""
+    if [[ $'\n'"${DOCKER_FPRS}"$'\n' != *$'\n'"${DOCKER_GPG_FPR}"$'\n'* ]]; then
+      rm -f "$DOCKER_KEY_TMP"
+      die "Docker repository key fingerprint mismatch — refusing to trust it"
+    fi
+    $SUDO install -m 0644 "$DOCKER_KEY_TMP" /etc/apt/keyrings/docker.asc
+    rm -f "$DOCKER_KEY_TMP"
+    printf 'deb [arch=%s signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/%s %s stable\n' \
+      "$(dpkg --print-architecture)" "$DOCKER_REPO_OS" "$DOCKER_CODENAME" \
+      | $SUDO tee /etc/apt/sources.list.d/docker.list >/dev/null
+    $SUDO apt-get update -qq
+    $PKG_INSTALL docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
   elif [[ "$PKG_MGR" == "dnf" ]]; then
     $SUDO dnf config-manager --add-repo https://download.docker.com/linux/centos/docker-ce.repo
     $PKG_INSTALL docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin

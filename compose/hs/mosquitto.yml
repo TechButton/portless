@@ -11,8 +11,8 @@ services:
     networks:
       - default
     ports:
-      - "$MOSQUITTO_PORT:1883"
-      - "9001:9001"
+      - "${LAN_BIND_IP:-127.0.0.1}:$MOSQUITTO_PORT:1883"
+      - "${LAN_BIND_IP:-127.0.0.1}:9001:9001"
     volumes:
       - $DOCKERDIR/appdata/mosquitto/config:/mosquitto/config
       - $DOCKERDIR/appdata/mosquitto/data:/mosquitto/data

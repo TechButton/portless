@@ -10,8 +10,7 @@ services:
     profiles: ["productivity", "all"]
     networks:
       - default
-    ports:
-      - "$BAIKAL_PORT:80"
+    #lan-port: "$BAIKAL_PORT:80"  # not published; opt in with: ./manage.sh lan-ports on <app>
     volumes:
       - $DOCKERDIR/appdata/baikal/config:/var/www/baikal/config
       - $DOCKERDIR/appdata/baikal/Specific:/var/www/baikal/Specific

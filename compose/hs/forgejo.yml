@@ -11,8 +11,8 @@ services:
     networks:
       - default
     ports:
-      - "$FORGEJO_PORT:3000"
-      - "222:22"   # SSH — change host port if 22 is in use
+      #lan-port: "$FORGEJO_PORT:3000"  # not published; opt in with: ./manage.sh lan-ports on <app>
+      - "${LAN_BIND_IP:-127.0.0.1}:222:22"   # SSH — change host port if 22 is in use
     volumes:
       - $DOCKERDIR/appdata/forgejo:/data
       - /etc/localtime:/etc/localtime:ro

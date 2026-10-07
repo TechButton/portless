@@ -10,8 +10,7 @@ services:
     profiles: ["monitoring", "all"]
     networks:
       - default
-    ports:
-      - "$PROMETHEUS_PORT:9090"
+    #lan-port: "$PROMETHEUS_PORT:9090"  # not published; opt in with: ./manage.sh lan-ports on <app>
     volumes:
       - $DOCKERDIR/appdata/prometheus:/etc/prometheus
       - prometheus-data:/prometheus

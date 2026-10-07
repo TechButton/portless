@@ -9,8 +9,7 @@ services:
     profiles: ["media", "all"]
     networks:
       - default
-    ports:
-      - "$NOTIFIARR_PORT:5454"
+    #lan-port: "$NOTIFIARR_PORT:5454"  # not published; opt in with: ./manage.sh lan-ports on <app>
     volumes:
       - $DOCKERDIR/appdata/notifiarr:/config
       - /var/run/utmp:/var/run/utmp

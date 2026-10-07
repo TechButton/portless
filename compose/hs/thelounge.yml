@@ -10,8 +10,7 @@ services:
     profiles: ["network", "all"]
     networks:
       - default
-    ports:
-      - "$THELOUNGE_PORT:9000"
+    #lan-port: "$THELOUNGE_PORT:9000"  # not published; opt in with: ./manage.sh lan-ports on <app>
     volumes:
       - $DOCKERDIR/appdata/thelounge:/var/opt/thelounge
       - /etc/localtime:/etc/localtime:ro

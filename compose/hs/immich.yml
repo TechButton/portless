@@ -10,8 +10,7 @@ services:
     profiles: ["media", "all"]
     networks:
       - default
-    ports:
-      - "$IMMICH_PORT:2283"
+    #lan-port: "$IMMICH_PORT:2283"  # not published; opt in with: ./manage.sh lan-ports on <app>
     volumes:
       - $DOCKERDIR/appdata/immich/upload:/usr/src/app/upload
       - /etc/localtime:/etc/localtime:ro
@@ -23,7 +22,7 @@ services:
       DB_HOSTNAME: immich-postgres
       DB_PORT: 5432
       DB_USERNAME: immich
-      DB_PASSWORD: ${IMMICH_DB_PASSWORD:-changeme123}
+      DB_PASSWORD: ${IMMICH_DB_PASSWORD:?IMMICH_DB_PASSWORD must be set in .env}
       DB_DATABASE_NAME: immich
       REDIS_HOSTNAME: immich-redis
     # DOCKER-LABELS-PLACEHOLDER
@@ -58,7 +57,7 @@ services:
     environment:
       TZ: $TZ
       POSTGRES_USER: immich
-      POSTGRES_PASSWORD: ${IMMICH_DB_PASSWORD:-changeme123}
+      POSTGRES_PASSWORD: ${IMMICH_DB_PASSWORD:?IMMICH_DB_PASSWORD must be set in .env}
       POSTGRES_DB: immich
       POSTGRES_INITDB_ARGS: '--data-checksums'
 

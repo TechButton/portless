@@ -10,8 +10,7 @@ services:
     profiles: ["media", "all"]
     networks:
       - default
-    ports:
-      - "$EMBY_PORT:8096"
+    #lan-port: "$EMBY_PORT:8096"  # not published; opt in with: ./manage.sh lan-ports on <app>
     volumes:
       - $DOCKERDIR/appdata/emby:/config
       - $MOVIES_DIR:/data/movies:ro

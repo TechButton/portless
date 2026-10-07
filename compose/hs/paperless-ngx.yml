@@ -10,8 +10,7 @@ services:
     profiles: ["productivity", "all"]
     networks:
       - default
-    ports:
-      - "$PAPERLESS_PORT:8000"
+    #lan-port: "$PAPERLESS_PORT:8000"  # not published; opt in with: ./manage.sh lan-ports on <app>
     volumes:
       - $DOCKERDIR/appdata/paperless-ngx/data:/usr/src/paperless/data
       - $DOCKERDIR/appdata/paperless-ngx/media:/usr/src/paperless/media
@@ -27,7 +26,7 @@ services:
       PAPERLESS_TIKA_ENABLED: 1
       PAPERLESS_TIKA_GOTENBERG_ENDPOINT: http://paperless-gotenberg:3000
       PAPERLESS_TIKA_ENDPOINT: http://paperless-tika:9998
-      PAPERLESS_SECRET_KEY: ${PAPERLESS_SECRET_KEY:-changeme-use-a-long-random-string}
+      PAPERLESS_SECRET_KEY: ${PAPERLESS_SECRET_KEY:?PAPERLESS_SECRET_KEY must be set in .env}
       PAPERLESS_TIME_ZONE: $TZ
       PAPERLESS_OCR_LANGUAGE: eng
       PAPERLESS_URL: "https://docs.${DOMAINNAME_1}"

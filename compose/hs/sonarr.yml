@@ -9,8 +9,7 @@ services:
     profiles: ["media", "starr", "all"]
     networks:
       - default
-    ports:
-      - "$SONARR_PORT:8989"
+    #lan-port: "$SONARR_PORT:8989"  # not published; opt in with: ./manage.sh lan-ports on <app>
     volumes:
       - $DOCKERDIR/appdata/sonarr:/config
       - $TV_DIR:/data/tv
@@ -20,5 +19,5 @@ services:
       TZ: $TZ
       PUID: $PUID
       PGID: $PGID
-      SONARR__Auth__ApiKey: $SONARR_API_KEY
+      SONARR__Auth__ApiKey: ${SONARR_API_KEY:?SONARR_API_KEY must be set in .env}
     # DOCKER-LABELS-PLACEHOLDER

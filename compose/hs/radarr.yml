@@ -9,8 +9,7 @@ services:
     profiles: ["media", "starr", "all"]
     networks:
       - default
-    ports:
-      - "$RADARR_PORT:7878"
+    #lan-port: "$RADARR_PORT:7878"  # not published; opt in with: ./manage.sh lan-ports on <app>
     volumes:
       - $DOCKERDIR/appdata/radarr:/config
       - $MOVIES_DIR:/data/movies
@@ -20,5 +19,5 @@ services:
       TZ: $TZ
       PUID: $PUID
       PGID: $PGID
-      RADARR__Auth__ApiKey: $RADARR_API_KEY
+      RADARR__Auth__ApiKey: ${RADARR_API_KEY:?RADARR_API_KEY must be set in .env}
     # DOCKER-LABELS-PLACEHOLDER

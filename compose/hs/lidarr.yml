@@ -9,8 +9,7 @@ services:
     profiles: ["media", "starr", "all"]
     networks:
       - default
-    ports:
-      - "$LIDARR_PORT:8686"
+    #lan-port: "$LIDARR_PORT:8686"  # not published; opt in with: ./manage.sh lan-ports on <app>
     volumes:
       - $DOCKERDIR/appdata/lidarr:/config
       - $MUSIC_DIR:/data/music
@@ -20,5 +19,5 @@ services:
       TZ: $TZ
       PUID: $PUID
       PGID: $PGID
-      LIDARR__Auth__ApiKey: $LIDARR_API_KEY
+      LIDARR__Auth__ApiKey: ${LIDARR_API_KEY:?LIDARR_API_KEY must be set in .env}
     # DOCKER-LABELS-PLACEHOLDER

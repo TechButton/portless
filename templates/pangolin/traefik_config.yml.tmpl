@@ -4,9 +4,13 @@
 # Template vars: {ACME_EMAIL}
 #
 
+# insecure: false (0.8.14) — "insecure: true" serves the Traefik API and
+# dashboard unauthenticated on :8080 to anything on the pangolin network.
+# Pangolin configures Traefik through the HTTP provider below and doesn't
+# need it.
 api:
-  insecure: true
-  dashboard: true
+  insecure: false
+  dashboard: false
 
 providers:
   http:
@@ -19,7 +23,7 @@ experimental:
   plugins:
     badger:
       moduleName: "github.com/fosrl/badger"
-      version: "v1.3.1"
+      version: "v1.7.0"   # keep in step with the Pangolin image version
 
 log:
   level: "INFO"

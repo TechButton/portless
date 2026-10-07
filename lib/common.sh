@@ -19,9 +19,18 @@ fi
 
 # ─── Logging ────────────────────────────────────────────────────────────────────
 
+# Log location: a private per-user directory instead of the fixed, guessable
+# /tmp/portless-install.log used before 0.8.14 (any local user could pre-create
+# or symlink that path, and the log can contain secrets from error output).
+PORTLESS_LOG_DIR="${PORTLESS_LOG_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/portless}"
+if [[ -z "${LOG_FILE:-}" ]]; then
+  (umask 077 && mkdir -p "$PORTLESS_LOG_DIR") 2>/dev/null || true
+  LOG_FILE="${PORTLESS_LOG_DIR}/portless.log"
+fi
+
 # Write a plain-text (no ANSI) line to the log file
 _log_to_file() {
-  local logfile="${LOG_FILE:-/tmp/portless-install.log}"
+  local logfile="${LOG_FILE}"
   # Create with restricted permissions on first write to protect secrets in log output
   if [[ ! -f "$logfile" ]]; then
     install -m 600 /dev/null "$logfile" 2>/dev/null || true
@@ -63,7 +72,7 @@ require_root() {
 # Run a command, log stdout+stderr to file, die on failure
 run_cmd() {
   local desc="$1"; shift
-  local logfile="${LOG_FILE:-/tmp/portless-install.log}"
+  local logfile="${LOG_FILE}"
   log_sub "$desc"
   _log_to_file "  \$ $*"
   if "$@" >> "$logfile" 2>&1; then
@@ -352,7 +361,10 @@ ensure_dir() {
 backup_file() {
   local file="$1"
   if [[ -f "$file" ]]; then
-    cp "$file" "${file}.bak.$(date +%Y%m%d%H%M%S)"
+    # -p keeps the original mode — without it a backup of a mode-600 file
+    # (.env, which holds every generated secret) is created with the default
+    # umask and ends up world-readable.
+    cp -p "$file" "${file}.bak.$(date +%Y%m%d%H%M%S)"
     log_sub "Backed up ${file}"
   fi
 }
@@ -371,8 +383,72 @@ render_template() {
   while [[ $# -gt 0 ]]; do
     local key="${1%%=*}"
     local value="${1#*=}"
-    content="${content//\{${key}\}/${value}}"
+    # Both the pattern and the replacement are quoted: an unquoted replacement
+    # is subject to bash 5.2's patsub_replacement, which expands a literal '&'
+    # in the value (common in generated passwords) to the matched text.
+    content="${content//"{${key}}"/"${value}"}"
     shift
   done
   echo "$content" > "$output" || die "Cannot write to: $output"
+}
+
+# ─── Secrets / .env helpers ─────────────────────────────────────────────────────
+
+# curl_bearer_header <token>
+# Prints an "Authorization: Bearer" header line for `curl -H @file`. Use it as
+# a process substitution directly on the curl command line so the token never
+# appears in curl's argv (readable by every local user via ps / /proc):
+#     curl -H @<(curl_bearer_header "$token") ...
+# (curl >= 7.55 reads headers from a file with -H @file.)
+curl_bearer_header() {
+  printf 'Authorization: Bearer %s\n' "$1"
+}
+
+# gen_random_string <length> [charset]
+# Prints <length> random characters drawn from [charset] (a tr(1) set,
+# default A-Za-z0-9). Reads /dev/urandom in fixed-size chunks rather than
+# piping into `head -c`, which would SIGPIPE tr and trip `set -o pipefail`.
+gen_random_string() {
+  local len="$1" charset="${2:-A-Za-z0-9}" out="" chunk
+  while (( ${#out} < len )); do
+    chunk=$(head -c 512 /dev/urandom | LC_ALL=C tr -dc "$charset") || true
+    out+="$chunk"
+  done
+  printf '%s' "${out:0:len}"
+}
+
+# env_get_var <env_file> <KEY>  — prints the value (surrounding quotes and a
+# trailing " # comment" stripped), or nothing if unset.
+env_get_var() {
+  local env_file="$1" key="$2" line
+  [[ -f "$env_file" ]] || return 0
+  line=$(grep -E "^${key}=" "$env_file" 2>/dev/null | tail -1) || true
+  line="${line#*=}"
+  line="${line%%[[:space:]]#*}"
+  line="${line#\'}"; line="${line%\'}"
+  line="${line#\"}"; line="${line%\"}"
+  printf '%s' "$line"
+}
+
+# env_set_var <env_file> <KEY> <value> [single]
+# Sets KEY=value in an .env file without passing the value through sed (no
+# metacharacter injection, and the value never appears in any argv). Pass
+# "single" to write KEY='value' — required for values containing '$' such as
+# bcrypt hashes, because docker compose interpolates unquoted .env values.
+# The file is (re)written mode 600.
+env_set_var() {
+  local env_file="$1" key="$2" value="$3" quote="${4:-}"
+  [[ "$key" =~ ^[A-Z_][A-Z0-9_]*$ ]] || die "env_set_var: invalid key: $key"
+  if [[ "$quote" == "single" ]]; then
+    [[ "$value" != *\'* ]] || die "env_set_var: value for $key contains a single quote"
+    value="'${value}'"
+  fi
+  local tmp
+  tmp=$(umask 077 && mktemp "${env_file}.XXXXXX") || die "Cannot create a temp file next to $env_file"
+  if [[ -f "$env_file" ]]; then
+    grep -vE "^${key}=" "$env_file" > "$tmp" || true
+  fi
+  printf '%s=%s\n' "$key" "$value" >> "$tmp"
+  chmod 600 "$tmp"
+  mv -f "$tmp" "$env_file"
 }

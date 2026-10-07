@@ -10,8 +10,7 @@ services:
     networks:
       - default
       - socket_proxy
-    ports:
-      - "$DOZZLE_PORT:8080"
+    #lan-port: "$DOZZLE_PORT:8080"  # not published; opt in with: ./manage.sh lan-ports on <app>
     environment:
       - DOZZLE_LEVEL=info
       - DOZZLE_TAILSIZE=300

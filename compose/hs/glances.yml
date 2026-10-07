@@ -11,8 +11,7 @@ services:
     networks:
       - default
       - socket_proxy
-    ports:
-      - "$GLANCES_PORT:61208"
+    #lan-port: "$GLANCES_PORT:61208"  # not published; opt in with: ./manage.sh lan-ports on <app>
     pid: host
     volumes:
       - $DOCKERDIR/appdata/glances/glances.conf:/glances/conf/glances.conf # Use this if you want to add a glances.conf file

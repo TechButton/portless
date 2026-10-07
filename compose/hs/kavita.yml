@@ -10,8 +10,7 @@ services:
     profiles: ["media", "all"]
     networks:
       - default
-    ports:
-      - "$KAVITA_PORT:5000"
+    #lan-port: "$KAVITA_PORT:5000"  # not published; opt in with: ./manage.sh lan-ports on <app>
     volumes:
       - $DOCKERDIR/appdata/kavita:/kavita/config
       - $BOOKS_DIR:/books

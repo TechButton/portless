@@ -13,6 +13,7 @@ PORTLESS_VERSION="$(cat "${SCRIPT_DIR}/VERSION" 2>/dev/null || echo "0.5.0")"
 source "${SCRIPT_DIR}/lib/common.sh"
 PORTLESS_COMMON_LOADED=1
 source "${SCRIPT_DIR}/lib/docker.sh"
+source "${SCRIPT_DIR}/lib/secrets.sh"
 source "${SCRIPT_DIR}/lib/state.sh"
 source "${SCRIPT_DIR}/lib/traefik.sh"
 source "${SCRIPT_DIR}/lib/pangolin.sh"
@@ -114,7 +115,9 @@ cmd_add() {
   [[ "$subdomain" =~ ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$ ]] \
     || die "Subdomain must be a valid DNS label (lowercase letters, digits, hyphens): $subdomain"
 
-  prompt_input "Host port for $app" "$APP_DEFAULT_HOST_PORT"
+  # Since 0.8.14 the app is reached through Traefik by container name; the
+  # host port only matters for host-network apps and `./manage.sh lan-ports`.
+  prompt_input "Host port for $app (direct LAN access only — see ./manage.sh lan-ports)" "$APP_DEFAULT_HOST_PORT"
   local port="$REPLY"
   validate_port "$port" || die "Invalid port: $port"
 
@@ -133,22 +136,19 @@ cmd_add() {
   hostname=$(state_get '.hostname')
   local dockerdir
   dockerdir=$(state_get '.dockerdir')
-  local src="${SCRIPT_DIR}/compose/${hostname}/${app}.yml"
-  [[ -f "$src" ]] || src="${SCRIPT_DIR}/compose/hs/${app}.yml"
-  [[ -f "$src" ]] || src="${SCRIPT_DIR}/compose/${app}.yml"
-
-  if [[ -f "$src" ]]; then
+  local src
+  if src=$(compose_app_snippet_path "$app" "$hostname"); then
     local compose_file
     compose_file=$(_compose_file)
     log_sub "Adding $app service to compose file..."
-    echo "" >> "$compose_file"
-    echo "  ########## ${app^^} ##########" >> "$compose_file"
-    grep -v "^services:" "$src" \
-      | grep -v "^[[:space:]]*profiles:" \
-      >> "$compose_file" || true
+    # Idempotent (a retry after a failed add no longer appends a duplicate
+    # service), strips profiles:, honours ./manage.sh lan-ports opt-ins.
+    compose_append_app_snippet "$compose_file" "$app" "$hostname"
+    # Generate any ${VAR:?} secrets this app needs (DB passwords, secret keys)
+    secrets_ensure_env "$(_env_file)" "$src"
     log_ok "Added $app to $compose_file"
   else
-    log_warn "No compose snippet found for '$app' at $src"
+    log_warn "No compose snippet found for '$app' under compose/"
     log_warn "You'll need to add the service manually to $(_compose_file)"
   fi
 
@@ -193,7 +193,7 @@ cmd_remove() {
     # Remove from Pangolin if configured
     if app_has_pangolin "$app"; then
       local resource_id
-      resource_id=$(state_get ".apps[\"$app\"].pangolin_resource_id")
+      resource_id=$(state_get ".apps[$(_jq_arg "$app")].pangolin_resource_id")
       log_sub "Removing Pangolin resource..."
       # A bare `&&`-chain here would, under set -e, abort this whole function
       # (and the container-stop/rm/Traefik-removal steps below it) the moment
@@ -312,6 +312,66 @@ cmd_regen() {
   log_info "Restart with: docker compose -f ${dockerdir}/docker-compose-${hostname}.yml up -d"
 }
 
+# ─── Direct host-port access (opt-in) ─────────────────────────────────────────
+#
+# Since 0.8.14 app containers are not published on host ports: Traefik (and
+# Newt) reach them over Docker networks, so the auth middleware can't be
+# bypassed by hitting http://<server-ip>:<port>, and Docker's iptables rules
+# can't punch holes past ufw. This command opts individual apps back in.
+
+cmd_lan_ports() {
+  local subcmd="${1:-status}"
+  local target="${2:-}"
+  local env_file
+  env_file=$(_env_file)
+
+  case "$subcmd" in
+    status|"")
+      local bind apps
+      bind=$(env_get_var "$env_file" LAN_BIND_IP)
+      apps=$(state_get '(.lan_ports.apps // []) | join(", ")')
+      echo -e "\n${BOLD}Direct host-port access${RESET}"
+      echo -e "  Opted-in apps: ${apps:-none}"
+      echo -e "  Bind address:  ${bind:-127.0.0.1 (default)}"
+      echo ""
+      log_info "Opt in:  ./manage.sh lan-ports on <app>   (then: ./manage.sh regen && docker compose up -d)"
+      ;;
+    on|off)
+      [[ -n "$target" ]] || die "Usage: manage.sh lan-ports ${subcmd} <app|all>"
+      if [[ "$target" != "all" ]]; then
+        [[ -f "${SCRIPT_DIR}/lib/apps/${target}.sh" ]] || die "Unknown app: '$target'"
+      fi
+      if [[ "$subcmd" == "on" ]]; then
+        state_set ".lan_ports.apps = (((.lan_ports.apps // []) + [$(_jq_arg "$target")]) | unique)"
+        log_ok "lan-ports enabled for: $target"
+        local bind
+        bind=$(env_get_var "$env_file" LAN_BIND_IP)
+        if [[ -z "$bind" || "$bind" == "127.0.0.1" ]]; then
+          log_warn "Ports bind to 127.0.0.1 (this machine only) until you choose an address:"
+          log_warn "  ./manage.sh lan-ports bind $(state_get '.server_ip')"
+        fi
+        log_warn "A published port skips Traefik's auth middleware — the app's own login is all that protects it."
+      else
+        state_set ".lan_ports.apps = ((.lan_ports.apps // []) - [$(_jq_arg "$target")])"
+        log_ok "lan-ports disabled for: $target"
+      fi
+      log_info "Apply with: ./manage.sh regen  then  docker compose -f $(_compose_file) up -d"
+      ;;
+    bind)
+      [[ -n "$target" ]] || die "Usage: manage.sh lan-ports bind <ip>   (e.g. your LAN IP, 127.0.0.1, or 0.0.0.0)"
+      [[ "$target" == "0.0.0.0" ]] || validate_ip "$target" || die "Invalid IP address: $target"
+      env_set_var "$env_file" LAN_BIND_IP "$target"
+      log_ok "LAN_BIND_IP=${target} written to ${env_file}"
+      [[ "$target" == "0.0.0.0" ]] \
+        && log_warn "0.0.0.0 publishes on every interface, including any public one. Docker's iptables rules bypass ufw."
+      log_info "Apply with: docker compose -f $(_compose_file) up -d"
+      ;;
+    *)
+      die "Usage: manage.sh lan-ports [status | on <app|all> | off <app|all> | bind <ip>]"
+      ;;
+  esac
+}
+
 # ─── Pangolin subcommands ─────────────────────────────────────────────────────
 
 cmd_pangolin() {
@@ -365,10 +425,12 @@ cmd_pangolin() {
       pangolin_diagnose
       ;;
     fix-all)
-      pangolin_fix_all "${3:-}"
+      # fix-all [--dry-run|--force] — --force is what actually applies fixes
+      # 2-4 to existing rows (see templates/pangolin/fix_pangolin.cjs)
+      pangolin_fix_all "${2:-}"
       ;;
     fix-404)
-      pangolin_fix_404 "${3:-}"
+      pangolin_fix_404 "${2:-}"
       ;;
     auth)
       # manage.sh pangolin auth [list | <app> on|off]
@@ -829,7 +891,7 @@ _cmd_auth_setup() {
   log_step "Authentication Setup"
 
   local current_auth
-  current_auth=$(state_get '.traefik.auth_system // "none"')
+  current_auth=$(traefik_auth_system)
   log_info "Current auth system: ${current_auth}"
   echo ""
 
@@ -879,7 +941,7 @@ _cmd_regen_compose() {
 
   local access_mode auth_system crowdsec_enabled
   access_mode=$(state_get '.traefik.access_mode // "hybrid"')
-  auth_system=$(state_get '.traefik.auth_system // "tinyauth"')
+  auth_system=$(traefik_auth_system)
   crowdsec_enabled=$(state_get '.traefik.crowdsec_enabled // "false"')
 
   cat > "$compose_file" <<EOF
@@ -898,6 +960,9 @@ networks:
   t3_proxy:
     name: t3_proxy
     external: true
+  socket_proxy_rw:   # private network for watchtower's write-capable socket proxy
+    internal: true
+$(compose_named_volumes_block)
 
 secrets:
   basic_auth_credentials:
@@ -921,21 +986,21 @@ EOF
   # Installed apps
   local SCRIPT_DIR
   SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-  local apps
+  local apps src
+  local -a snippets=()
   apps=$(app_list_installed)
   while IFS= read -r app; do
     [[ -z "$app" ]] && continue
-    local src="${SCRIPT_DIR}/compose/${hostname}/${app}.yml"
-    [[ -f "$src" ]] || src="${SCRIPT_DIR}/compose/hs/${app}.yml"
-    [[ -f "$src" ]] || src="${SCRIPT_DIR}/compose/${app}.yml"
-    if [[ -f "$src" ]]; then
-      echo "" >> "$compose_file"
-      echo "  ########## ${app^^} ##########" >> "$compose_file"
-      grep -v "^services:" "$src" \
-        | grep -v "^[[:space:]]*profiles:" \
-        >> "$compose_file" || true
+    if src=$(compose_app_snippet_path "$app" "$hostname"); then
+      compose_append_app_snippet "$compose_file" "$app" "$hostname"
+      snippets+=("$src")
     fi
   done <<< "$apps"
+  # Upgrading installs: generate any ${VAR:?} secrets the 0.8.14 templates now
+  # require but the existing .env never had (never overwrites a set value).
+  if (( ${#snippets[@]} > 0 )); then
+    secrets_ensure_env "${dockerdir}/.env" "${snippets[@]}"
+  fi
 
   # Re-add tunnel client if configured
   local tunnel_method
@@ -989,6 +1054,11 @@ ${BOLD}COMMANDS:${RESET}
   ${CYAN}logs <app>${RESET}                  Tail container logs
   ${CYAN}regen${RESET}                       Regenerate compose + Traefik rules from state
 
+  ${CYAN}lan-ports${RESET}                   Show which apps are published on host ports
+  ${CYAN}lan-ports on <app|all>${RESET}      Opt an app back into direct http://<ip>:<port> access
+  ${CYAN}lan-ports off <app|all>${RESET}     Stop publishing an app's host port (default)
+  ${CYAN}lan-ports bind <ip>${RESET}         Address published ports bind to (default 127.0.0.1)
+
   ${CYAN}security crowdsec-setup${RESET}     Generate CrowdSec bouncer API key
   ${CYAN}security auth${RESET}               Change or configure the auth layer (TinyAuth / Basic Auth)
 
@@ -1013,6 +1083,7 @@ ${BOLD}COMMANDS:${RESET}
   ${CYAN}pangolin diagnose${RESET}           Dump routing state (sites, resources, targets)
   ${CYAN}pangolin fix-all${RESET}            Fix all known issues: UI loop, 404s, domains, roles
   ${CYAN}pangolin fix-all --dry-run${RESET}  Preview fixes without applying
+  ${CYAN}pangolin fix-all --force${RESET}    Also re-enable disabled resources / reset target methods
   ${CYAN}pangolin fix-404${RESET}            Fix 404s only: method, enableProxy, domain linking
 
 ${BOLD}SUPPORTED APPS:${RESET}
@@ -1042,6 +1113,7 @@ case "${1:-help}" in
   status|ps)   cmd_status ;;
   logs)        shift; cmd_logs "$@" ;;
   regen)       cmd_regen ;;
+  lan-ports)   shift; cmd_lan_ports "$@" ;;
   tunnel)      shift; cmd_tunnel "$@" ;;
   pangolin)    shift; cmd_pangolin "$@" ;;
   security)    shift; cmd_security "$@" ;;

@@ -88,10 +88,10 @@ _pang_require_sshpass() {
     log_warn "sshpass is required for password-based SSH"
     if command -v apt-get &>/dev/null; then
       log_sub "Installing sshpass..."
-      sudo apt-get install -y -q sshpass >> ${LOG_FILE:-/tmp/portless-install.log} 2>&1 || \
+      sudo apt-get install -y -q sshpass >> "${LOG_FILE}" 2>&1 || \
         die "Cannot install sshpass. Install it manually: sudo apt-get install sshpass"
     elif command -v brew &>/dev/null; then
-      brew install sshpass >> ${LOG_FILE:-/tmp/portless-install.log} 2>&1 || \
+      brew install sshpass >> "${LOG_FILE}" 2>&1 || \
         die "Cannot install sshpass. Install it manually."
     else
       die "sshpass not found. Install it with your package manager, or use an SSH key instead."
@@ -127,6 +127,38 @@ _pang_ssh_script() {
 }
 
 # _pang_scp_to <local_file> <remote_path> — copy a file to the VPS
+# _pang_remote_mktemp — create a private (mode 700) temp dir on the VPS and
+# print its path. Replaces the fixed /tmp/<name> paths used before 0.8.14,
+# which another local user on the VPS could pre-create or symlink (and which
+# held the admin password / Newt secret in plaintext while they existed).
+_pang_remote_mktemp() {
+  local d
+  d=$(_pang_ssh 'umask 077 && mktemp -d /tmp/portless.XXXXXXXXXX' 2>/dev/null | tr -d '\r') || return 1
+  [[ "$d" =~ ^/tmp/portless\.[A-Za-z0-9]{10}$ ]] || return 1
+  printf '%s' "$d"
+}
+
+# _pang_run_cjs <local_script> [remote_args]
+# Uploads a .cjs helper into a private temp dir on the VPS, copies it into the
+# pangolin container under /app (so require() resolves /app/node_modules),
+# runs it with <remote_args> (a string the caller has already validated and
+# quoted for the remote shell), then removes both copies. Prints the script's
+# stdout (add "2>&1" to remote_args to include stderr); returns its exit code.
+_pang_run_cjs() {
+  local local_script="$1" args="${2:-}" name rdir
+  name=$(basename "$local_script")
+  [[ "$name" =~ ^[A-Za-z0-9_.-]+$ ]] || return 1
+  rdir=$(_pang_remote_mktemp) || { log_warn "Could not create a temp dir on the VPS" >&2; return 1; }
+  if ! _pang_scp_to "$local_script" "${rdir}/${name}" >> "${LOG_FILE}" 2>&1; then
+    _pang_ssh "rm -rf '${rdir}'" >/dev/null 2>&1 || true
+    log_warn "Could not upload ${name} to the VPS" >&2
+    return 1
+  fi
+  _pang_ssh "sudo docker cp '${rdir}/${name}' pangolin:/app/${name} && \
+     sudo docker exec pangolin node /app/${name} ${args}; \
+     rc=\$?; sudo docker exec pangolin rm -f /app/${name} >/dev/null 2>&1; rm -rf '${rdir}'; exit \$rc"
+}
+
 _pang_scp_to() {
   local local_file="$1"
   local remote_path="$2"
@@ -179,18 +211,27 @@ pangolin_install_vps() {
 
   # ── 2. Harden + install Docker ───────────────────────────────────────────────
   log_sub "Running VPS initialization (hardening + Docker)..."
-  log_sub "  This will take 2-5 minutes. Progress logged to ${LOG_FILE:-/tmp/portless-install.log}"
+  log_sub "  This will take 2-5 minutes. Progress logged to ${LOG_FILE}"
 
-  _pang_scp_to "$VPS_INIT_SCRIPT" "/tmp/portless-vps-init.sh" \
-    >> ${LOG_FILE:-/tmp/portless-install.log} 2>&1 || die "Could not copy init script to VPS"
+  # A deploy user created by this wizard has scoped sudo (see
+  # pangolin_wizard_fresh) that only allows the root-owned copy installed at
+  # /usr/local/sbin/portless-vps-init. Root, or a pre-existing user with full
+  # sudo, runs a freshly uploaded copy from a private mktemp dir.
+  local init_output init_cmd init_rdir=""
+  if [[ "$ssh_user" != "root" ]] && _pang_ssh "test -x /usr/local/sbin/portless-vps-init" >/dev/null 2>&1; then
+    init_cmd="sudo -n /usr/local/sbin/portless-vps-init"
+  else
+    init_rdir=$(_pang_remote_mktemp) || die "Could not create a temp dir on the VPS"
+    _pang_scp_to "$VPS_INIT_SCRIPT" "${init_rdir}/portless-vps-init.sh" \
+      >> "${LOG_FILE}" 2>&1 || die "Could not copy init script to VPS"
+    init_cmd="sudo bash '${init_rdir}/portless-vps-init.sh'; rc=\$?; rm -rf '${init_rdir}'; exit \$rc"
+  fi
+  init_output=$(_pang_ssh "$init_cmd" 2>&1) \
+    || { echo "$init_output" >> "${LOG_FILE}"; die "VPS init script failed — see ${LOG_FILE}"; }
 
-  local init_output
-  init_output=$(_pang_ssh "chmod +x /tmp/portless-vps-init.sh && sudo bash /tmp/portless-vps-init.sh" 2>&1) \
-    || { echo "$init_output" >> ${LOG_FILE:-/tmp/portless-install.log}; die "VPS init script failed — see ${LOG_FILE:-/tmp/portless-install.log}"; }
-
-  echo "$init_output" >> ${LOG_FILE:-/tmp/portless-install.log}
+  echo "$init_output" >> "${LOG_FILE}"
   if ! echo "$init_output" | grep -q "VPS_INIT_DONE"; then
-    log_warn "VPS init completed with warnings — check ${LOG_FILE:-/tmp/portless-install.log}"
+    log_warn "VPS init completed with warnings — check ${LOG_FILE}"
     log_warn "Continuing with Pangolin setup..."
   else
     log_ok "VPS hardening and Docker install complete"
@@ -241,25 +282,28 @@ pangolin_install_vps() {
     "PANGOLIN_DOMAIN=${pangolin_domain}"
 
   # Upload to VPS — use sudo for /opt, then chown so the SSH user can write directly
-  _pang_ssh "sudo mkdir -p /opt/pangolin/config/letsencrypt /opt/pangolin/config/traefik/logs && sudo chown -R \$(id -u):\$(id -g) /opt/pangolin" \
-    >> ${LOG_FILE:-/tmp/portless-install.log} 2>&1 \
+  # Plain mkdir first: a deploy user created by the wizard already owns
+  # /opt/pangolin (and has no general-purpose sudo). Fall back to sudo for
+  # root / pre-existing users with full sudo.
+  _pang_ssh "mkdir -p /opt/pangolin/config/letsencrypt /opt/pangolin/config/traefik/logs 2>/dev/null || { sudo mkdir -p /opt/pangolin/config/letsencrypt /opt/pangolin/config/traefik/logs && sudo chown -R \$(id -u):\$(id -g) /opt/pangolin; }" \
+    >> "${LOG_FILE}" 2>&1 \
     || die "Could not create /opt/pangolin on VPS (sudo required)"
 
   _pang_scp_to "$tmp_compose" "/opt/pangolin/docker-compose.yml" \
-    >> ${LOG_FILE:-/tmp/portless-install.log} 2>&1 || die "Could not upload Pangolin compose file"
+    >> "${LOG_FILE}" 2>&1 || die "Could not upload Pangolin compose file"
 
   _pang_scp_to "$tmp_config" "/opt/pangolin/config/config.yml" \
-    >> ${LOG_FILE:-/tmp/portless-install.log} 2>&1 || die "Could not upload Pangolin config file"
+    >> "${LOG_FILE}" 2>&1 || die "Could not upload Pangolin config file"
 
   _pang_scp_to "$tmp_traefik" "/opt/pangolin/config/traefik/traefik_config.yml" \
-    >> ${LOG_FILE:-/tmp/portless-install.log} 2>&1 || die "Could not upload Traefik config file"
+    >> "${LOG_FILE}" 2>&1 || die "Could not upload Traefik config file"
 
   _pang_scp_to "$tmp_dynamic" "/opt/pangolin/config/traefik/dynamic_config.yml" \
-    >> ${LOG_FILE:-/tmp/portless-install.log} 2>&1 || die "Could not upload Traefik dynamic config file"
+    >> "${LOG_FILE}" 2>&1 || die "Could not upload Traefik dynamic config file"
 
   # Set correct permissions on acme.json (Traefik requirement) and config.yml (contains secret)
   _pang_ssh "touch /opt/pangolin/config/letsencrypt/acme.json && chmod 600 /opt/pangolin/config/letsencrypt/acme.json && chmod 600 /opt/pangolin/config/config.yml" \
-    >> ${LOG_FILE:-/tmp/portless-install.log} 2>&1
+    >> "${LOG_FILE}" 2>&1
 
   rm -f "$tmp_compose" "$tmp_config" "$tmp_traefik" "$tmp_dynamic"
   trap - EXIT
@@ -267,8 +311,8 @@ pangolin_install_vps() {
   # Start the stack — use sudo for docker in case the user's group membership hasn't refreshed
   log_sub "Starting Pangolin stack (docker compose up -d)..."
   _pang_ssh "cd /opt/pangolin && sudo docker compose pull -q 2>/dev/null; sudo docker compose up -d" \
-    >> ${LOG_FILE:-/tmp/portless-install.log} 2>&1 \
-    || die "Failed to start Pangolin stack — check ${LOG_FILE:-/tmp/portless-install.log}"
+    >> "${LOG_FILE}" 2>&1 \
+    || die "Failed to start Pangolin stack — check ${LOG_FILE}"
   log_ok "Pangolin stack started"
 
   # ── 4. Wait for Pangolin API ──────────────────────────────────────────────────
@@ -485,14 +529,16 @@ pangolin_setup_admin_and_site() {
       newtId:$newtId, newtSecret:$newtSecret}' > "$tmp_cfg"
 
   # ── Upload config JSON and setup script to VPS, copy into container ───────────
-  _pang_scp_to "$tmp_cfg" "/tmp/pangolin-cfg.json" \
-    >> "${LOG_FILE:-/tmp/portless-install.log}" 2>&1 \
-    || { rm -f "$tmp_cfg"; die "Could not upload setup config to VPS"; }
+  local setup_rdir
+  setup_rdir=$(_pang_remote_mktemp) || { rm -f "$tmp_cfg"; die "Could not create a temp dir on the VPS"; }
+  _pang_scp_to "$tmp_cfg" "${setup_rdir}/pangolin-cfg.json" \
+    >> "${LOG_FILE}" 2>&1 \
+    || { rm -f "$tmp_cfg"; _pang_ssh "rm -rf '${setup_rdir}'" >/dev/null 2>&1 || true; die "Could not upload setup config to VPS"; }
   rm -f "$tmp_cfg"
 
-  _pang_scp_to "$PANGOLIN_SETUP_SCRIPT" "/tmp/pangolin-setup.cjs" \
-    >> "${LOG_FILE:-/tmp/portless-install.log}" 2>&1 \
-    || die "Could not upload Pangolin setup script to VPS"
+  _pang_scp_to "$PANGOLIN_SETUP_SCRIPT" "${setup_rdir}/pangolin-setup.cjs" \
+    >> "${LOG_FILE}" 2>&1 \
+    || { _pang_ssh "rm -rf '${setup_rdir}'" >/dev/null 2>&1 || true; die "Could not upload Pangolin setup script to VPS"; }
 
   # Copy into /app inside the container (not /tmp) so Node can resolve
   # require('better-sqlite3') and import('oslo/password') from /app/node_modules.
@@ -503,11 +549,11 @@ pangolin_setup_admin_and_site() {
   # and left the secrets sitting in the VPS's /tmp indefinitely.
   local copy_status=0
   _pang_ssh \
-    "sudo docker cp /tmp/pangolin-cfg.json pangolin:/tmp/pangolin-cfg.json && \
-     sudo docker cp /tmp/pangolin-setup.cjs pangolin:/app/pangolin-setup.cjs" \
-    >> "${LOG_FILE:-/tmp/portless-install.log}" 2>&1 || copy_status=$?
-  _pang_ssh "rm -f /tmp/pangolin-cfg.json /tmp/pangolin-setup.cjs" \
-    >> "${LOG_FILE:-/tmp/portless-install.log}" 2>&1 || true
+    "sudo docker cp '${setup_rdir}/pangolin-cfg.json' pangolin:/tmp/pangolin-cfg.json && \
+     sudo docker cp '${setup_rdir}/pangolin-setup.cjs' pangolin:/app/pangolin-setup.cjs" \
+    >> "${LOG_FILE}" 2>&1 || copy_status=$?
+  _pang_ssh "rm -rf '${setup_rdir}'" \
+    >> "${LOG_FILE}" 2>&1 || true
   (( copy_status == 0 )) || die "Could not copy setup files into Pangolin container"
 
   local api_result
@@ -515,21 +561,19 @@ pangolin_setup_admin_and_site() {
     "sudo docker exec pangolin node /app/pangolin-setup.cjs /tmp/pangolin-cfg.json 2>&1" \
     2>/dev/null) || true
 
-  # Redact any accidental secret echoes before writing to log.
-  # Escape all sed basic-regex metacharacters so passwords with special chars are matched literally.
-  _pang_sed_escape() { printf '%s' "$1" | sed 's/[]\/$*.^[]/\\&/g'; }
-  local _pw_pat _sec_pat
-  _pw_pat=$(_pang_sed_escape "$admin_password")
-  _sec_pat=$(_pang_sed_escape "$newt_secret")
-  echo "$api_result" | sed \
-    -e "s/${_pw_pat}/[REDACTED]/g" \
-    -e "s/${_sec_pat}/[REDACTED]/g" \
-    >> "${LOG_FILE:-/tmp/portless-install.log}"
+  # Redact any accidental secret echoes before writing to log. Pure bash
+  # literal substitution (quoted pattern + quoted replacement): the old
+  # sed-based version put the admin password into sed's argv — visible to
+  # every local user via ps — and its escaping missed some metacharacters.
+  local _redacted="$api_result"
+  [[ -n "$admin_password" ]] && _redacted="${_redacted//"$admin_password"/"[REDACTED]"}"
+  [[ -n "$newt_secret" ]]    && _redacted="${_redacted//"$newt_secret"/"[REDACTED]"}"
+  printf '%s\n' "$_redacted" >> "${LOG_FILE}"
 
   # Clean up
   _pang_ssh \
     "sudo docker exec pangolin rm -f /app/pangolin-setup.cjs /tmp/pangolin-cfg.json 2>/dev/null; true" \
-    >> "${LOG_FILE:-/tmp/portless-install.log}" 2>&1 || true
+    >> "${LOG_FILE}" 2>&1 || true
 
   # ── Parse result ──────────────────────────────────────────────────────────────
   if echo "$api_result" | grep -q "SETUP_RESULT"; then
@@ -684,7 +728,7 @@ pangolin_copy_ssh_key() {
     if prompt_yn "Generate a new SSH key pair now?" "Y"; then
       local key_path="${pub_key_path%.pub}"
       ssh-keygen -t ed25519 -f "$key_path" -N "" -C "portless-$(hostname)" \
-        >> ${LOG_FILE:-/tmp/portless-install.log} 2>&1
+        >> "${LOG_FILE}" 2>&1
       pub_key_path="${key_path}.pub"
       log_ok "SSH key pair created: $key_path"
     else
@@ -738,7 +782,7 @@ pangolin_setup_newt() {
 
   ########## PANGOLIN TUNNEL ##########
   newt:
-    image: fosrl/newt:latest
+    image: fosrl/newt:${NEWT_VERSION_PIN:-1.18.1}
     container_name: newt
     restart: unless-stopped
     cap_add:
@@ -747,8 +791,12 @@ pangolin_setup_newt() {
       - net.ipv4.conf.all.src_valid_mark=1
     env_file:
       - ./secrets/newt.env
+    # default + t3_proxy: Newt reaches app containers by name. Deliberately
+    # NOT on socket_proxy — a tunnel client that the Pangolin server can point
+    # at arbitrary targets must not be able to reach the Docker API.
     networks:
-      - socket_proxy
+      - default
+      - t3_proxy
 EOF
 
   log_ok "Newt service added to compose file"
@@ -785,6 +833,20 @@ pangolin_register_resource() {
 
   local fqdn="${subdomain}.${domain}"
 
+  # Newt reaches the app over the Docker network by container name (0.8.14+:
+  # apps are no longer published on host ports). Host-network apps and
+  # hand-added services without a snippet still use the LAN IP.
+  local target_host
+  target_host=$(app_upstream_host "$app_name")
+  target_host="${target_host:-$server_ip}"
+
+  [[ "$site_id" =~ ^[0-9]+$ ]]        || die "Pangolin site_id must be numeric: $site_id"
+  [[ "$internal_port" =~ ^[0-9]+$ ]]  || die "internal port must be numeric: $internal_port"
+  [[ "$service_port" =~ ^[0-9]+$ ]]   || die "service port must be numeric: $service_port"
+  [[ "$app_name" =~ ^[a-z0-9][a-z0-9_-]*$ ]] || die "invalid app name: $app_name"
+  [[ "$target_host" =~ ^[A-Za-z0-9._-]+$ ]]  || die "invalid Pangolin target host: $target_host"
+  [[ "$fqdn" =~ ^[a-z0-9.-]+$ ]]      || die "invalid FQDN: $fqdn"
+
   # Initialize connection using state (if not already initialized this session)
   if [[ -z "$_PANG_VPS_HOST" || "$_PANG_VPS_HOST" != "$vps_host" ]]; then
     if [[ "$ssh_auth" == "password" ]]; then
@@ -794,31 +856,22 @@ pangolin_register_resource() {
     fi
   fi
 
-  log_sub "Registering Pangolin resource: $app_name → $fqdn (tunnel port $internal_port)" >&2
+  log_sub "Registering Pangolin resource: $app_name → $fqdn → ${target_host}:${service_port} (tunnel port $internal_port)" >&2
 
-  # Copy the script to the VPS, run it inside the pangolin container
-  _pang_scp_to "$ADD_RESOURCE_SCRIPT" "/tmp/add_resource.cjs" \
-    >> ${LOG_FILE:-/tmp/portless-install.log} 2>&1 \
-    || die "Could not copy add_resource.cjs to VPS"
-
-  local resource_id
-  resource_id=$(_pang_ssh \
-    "sudo docker cp /tmp/add_resource.cjs pangolin:/app/add_resource.cjs && \
-     sudo docker exec pangolin node /app/add_resource.cjs \
-       --site-id '${site_id}' \
-       --name '${app_name}' \
-       --subdomain '${fqdn}' \
-       --http-port '${internal_port}' \
-       --target-port '${service_port}' \
-       --target-host '${server_ip}' && \
-     sudo docker exec pangolin rm -f /app/add_resource.cjs && \
-     rm -f /tmp/add_resource.cjs" 2>/tmp/portless-pangolin-err.log)
+  local resource_id err_log
+  err_log=$(mktemp)
+  resource_id=$(_pang_run_cjs "$ADD_RESOURCE_SCRIPT" \
+      "--site-id '${site_id}' --name '${app_name}' --subdomain '${fqdn}' \
+       --http-port '${internal_port}' --target-port '${service_port}' \
+       --target-host '${target_host}'" 2>"$err_log") || true
 
   if [[ -z "$resource_id" || ! "$resource_id" =~ ^[0-9]+$ ]]; then
     log_error "Pangolin resource registration failed" >&2
-    log_error "stderr: $(cat /tmp/portless-pangolin-err.log 2>/dev/null)" >&2
+    log_error "stderr: $(cat "$err_log" 2>/dev/null)" >&2
+    rm -f "$err_log"
     return 1
   fi
+  rm -f "$err_log"
 
   log_ok "Pangolin resource registered: $app_name (ID: $resource_id, tunnel port: $internal_port)" >&2
   echo "$resource_id"
@@ -851,6 +904,7 @@ pangolin_remove_resource() {
     fi
   fi
 
+  [[ "$resource_id" =~ ^[0-9]+$ ]] || die "resource_id must be numeric: $resource_id"
   log_sub "Removing Pangolin resource ID: $resource_id"
 
   _pang_ssh "sudo docker exec pangolin node -e \"
@@ -859,7 +913,7 @@ pangolin_remove_resource() {
     const result = db.prepare('DELETE FROM resources WHERE rowid = ?').run(${resource_id});
     console.log(result.changes > 0 ? 'deleted' : 'not_found');
     db.close();
-  \"" 2>/tmp/portless-pangolin-err.log
+  \"" 2>>"${LOG_FILE}"
 
   log_ok "Pangolin resource $resource_id removed"
 }
@@ -887,7 +941,7 @@ pangolin_restart() {
 
   log_sub "Restarting Pangolin on VPS..."
   _pang_ssh "cd /opt/pangolin && sudo docker compose restart pangolin" \
-    >> ${LOG_FILE:-/tmp/portless-install.log} 2>&1 && log_ok "Pangolin restarted"
+    >> "${LOG_FILE}" 2>&1 && log_ok "Pangolin restarted"
 }
 
 # ─── Restart local Newt ────────────────────────────────────────────────────────
@@ -900,7 +954,7 @@ pangolin_restart_newt() {
 
   if [[ -f "$compose_file" ]] && grep -q "container_name: newt" "$compose_file" 2>/dev/null; then
     log_sub "Restarting Newt..."
-    docker compose -f "$compose_file" restart newt >> ${LOG_FILE:-/tmp/portless-install.log} 2>&1 \
+    docker compose -f "$compose_file" restart newt >> "${LOG_FILE}" 2>&1 \
       && log_ok "Newt restarted"
   fi
 }
@@ -987,17 +1041,37 @@ pangolin_wizard_fresh() {
       [[ -n "$new_vps_user" ]] || new_vps_user="deploy"
 
       log_sub "Creating user '${new_vps_user}' on VPS..."
+      # The VPS init script is installed root-owned at a fixed path *now*,
+      # while we are still root, so the deploy user's sudo can be scoped to
+      # exactly that script plus docker instead of NOPASSWD:ALL.
+      local useradd_rdir
+      useradd_rdir=$(_pang_remote_mktemp) || die "Could not create a temp dir on the VPS"
+      _pang_scp_to "$VPS_INIT_SCRIPT" "${useradd_rdir}/portless-vps-init.sh" \
+        >> "${LOG_FILE}" 2>&1 || die "Could not copy init script to VPS"
       _pang_ssh "bash -s" << USERADD_SCRIPT
 set -e
 # Create user if not already there
 if ! id '${new_vps_user}' &>/dev/null; then
   useradd -m -s /bin/bash '${new_vps_user}'
 fi
-# Add to sudo group
+# Add to sudo group (password-protected sudo, should the user ever set a password)
 usermod -aG sudo '${new_vps_user}'
-# Grant passwordless sudo (needed for Docker management + installer)
-echo '${new_vps_user} ALL=(ALL) NOPASSWD:ALL' > /etc/sudoers.d/90-portless-${new_vps_user}
-chmod 440 /etc/sudoers.d/90-portless-${new_vps_user}
+# Root-owned copy of the init script that the scoped sudo rule below allows
+install -o root -g root -m 0700 '${useradd_rdir}/portless-vps-init.sh' /usr/local/sbin/portless-vps-init
+rm -rf '${useradd_rdir}'
+# Passwordless sudo, scoped to what portless runs remotely (was NOPASSWD:ALL).
+# Honest caveat: docker access is root-equivalent by itself, so this narrows
+# accidental/unrelated sudo use — it is not a sandbox.
+cat > /etc/sudoers.d/90-portless-${new_vps_user}.tmp << 'SUDOERS'
+# Written by portless — passwordless sudo scoped to the portless deploy workflow
+Cmnd_Alias PORTLESS_DEPLOY = /usr/bin/docker, /usr/local/bin/docker, /usr/local/sbin/portless-vps-init
+${new_vps_user} ALL=(root) NOPASSWD: PORTLESS_DEPLOY
+SUDOERS
+chmod 440 /etc/sudoers.d/90-portless-${new_vps_user}.tmp
+visudo -cf /etc/sudoers.d/90-portless-${new_vps_user}.tmp
+mv /etc/sudoers.d/90-portless-${new_vps_user}.tmp /etc/sudoers.d/90-portless-${new_vps_user}
+# The deploy user owns the Pangolin directory, so no sudo is needed to write it
+install -d -o '${new_vps_user}' -g '${new_vps_user}' -m 0755 /opt/pangolin
 # Copy root's authorized_keys so the same SSH key works for this user
 mkdir -p /home/${new_vps_user}/.ssh
 cp /root/.ssh/authorized_keys /home/${new_vps_user}/.ssh/authorized_keys 2>/dev/null || true
@@ -1013,12 +1087,20 @@ USERADD_SCRIPT
       _pang_init_connection "$vps_ip" "$new_vps_user" "$ssh_auth" "$key_or_pass" "$ssh_port"
       if _pang_test_connection; then
         log_ok "SSH as '${new_vps_user}' confirmed — switching to new user"
-        ssh_user="$new_vps_user"
+        # Disabling root login needs root, and the deploy user deliberately
+        # has no general sudo — so do it over the (still valid) root
+        # connection, then switch. (Previously this ran as the new user
+        # without sudo, so it always failed and only logged a warning.)
         log_sub "Disabling root SSH login for security..."
-        _pang_ssh "sed -i 's/^#\?PermitRootLogin.*/PermitRootLogin no/' /etc/ssh/sshd_config && systemctl reload sshd && echo OK" \
-          >> "${LOG_FILE:-/tmp/portless-install.log}" 2>&1 || \
+        _pang_init_connection "$vps_ip" "$old_user" "$ssh_auth" "$key_or_pass" "$ssh_port"
+        if _pang_ssh "sed -i 's/^#\?PermitRootLogin.*/PermitRootLogin no/' /etc/ssh/sshd_config && { systemctl reload ssh 2>/dev/null || systemctl reload sshd; } && echo OK" \
+            >> "${LOG_FILE}" 2>&1; then
+          log_ok "Root SSH login disabled"
+        else
           log_warn "Could not disable root login — do it manually: PermitRootLogin no in /etc/ssh/sshd_config"
-        log_ok "Root SSH login disabled"
+        fi
+        _pang_init_connection "$vps_ip" "$new_vps_user" "$ssh_auth" "$key_or_pass" "$ssh_port"
+        ssh_user="$new_vps_user"
       else
         log_warn "Could not SSH as '${new_vps_user}' — falling back to root for this install"
         _pang_init_connection "$vps_ip" "$old_user" "$ssh_auth" "$key_or_pass" "$ssh_port"
@@ -1180,7 +1262,7 @@ _pangolin_crowdsec_tip() {
 
      Add to docker-compose.yml:
      ${DIM}crowdsec:
-       image: crowdsecurity/crowdsec:latest
+       image: crowdsecurity/crowdsec:v1.8.1
        restart: unless-stopped
        volumes:
          - /opt/pangolin/logs:/logs:ro
@@ -1190,7 +1272,7 @@ _pangolin_crowdsec_tip() {
        environment:
          - COLLECTIONS=crowdsecurity/traefik crowdsecurity/http-cve crowdsecurity/linux
      traefik-bouncer:
-       image: fbonalair/traefik-crowdsec-bouncer:latest
+       image: fbonalair/traefik-crowdsec-bouncer:0.5.0
        restart: unless-stopped
        environment:
          - CROWDSEC_BOUNCER_API_KEY=\${CROWDSEC_BOUNCER_API_KEY}
@@ -1256,7 +1338,7 @@ _pang_prompt_ssh_credentials() {
         "Generate a new SSH key pair")
           mkdir -p "$(dirname "$PANGOLIN_SSH_KEY")" 2>/dev/null || true
           if ssh-keygen -t ed25519 -f "$PANGOLIN_SSH_KEY" -N "" -C "portless-$(hostname)" \
-              >> "${LOG_FILE:-/tmp/portless-install.log}" 2>&1; then
+              >> "${LOG_FILE}" 2>&1; then
             log_ok "SSH key pair created: $PANGOLIN_SSH_KEY"
             local pub_key
             pub_key=$(cat "${PANGOLIN_SSH_KEY}.pub")
@@ -1368,22 +1450,16 @@ pangolin_repair_db() {
 
   [[ -f "$REPAIR_DB_SCRIPT" ]] || { log_warn "repair_pangolin_db.cjs not found at $REPAIR_DB_SCRIPT"; return 1; }
 
-  # Upload repair script to VPS then copy into container
-  _pang_scp_to "$REPAIR_DB_SCRIPT" "/tmp/repair_pangolin_db.cjs" \
-    >> "${LOG_FILE:-/tmp/portless-install.log}" 2>&1 \
-    || { log_warn "Could not upload DB repair script to VPS"; return 1; }
-
   local email_arg=""
-  [[ -n "$admin_email" ]] && email_arg="--email '${admin_email}'"
+  if [[ -n "$admin_email" ]]; then
+    validate_email "$admin_email" || { log_warn "Invalid admin email in state: $admin_email"; return 1; }
+    email_arg="--email '${admin_email}'"
+  fi
 
   local repair_output
-  repair_output=$(_pang_ssh \
-    "sudo docker cp /tmp/repair_pangolin_db.cjs pangolin:/app/repair_pangolin_db.cjs && \
-     sudo docker exec pangolin node /app/repair_pangolin_db.cjs ${email_arg} 2>&1; \
-     sudo docker exec pangolin rm -f /app/repair_pangolin_db.cjs; \
-     rm -f /tmp/repair_pangolin_db.cjs" 2>/dev/null) || true
+  repair_output=$(_pang_run_cjs "$REPAIR_DB_SCRIPT" "${email_arg} 2>&1" 2>/dev/null) || true
 
-  echo "$repair_output" >> "${LOG_FILE:-/tmp/portless-install.log}"
+  echo "$repair_output" >> "${LOG_FILE}"
 
   # Display results with colour-coded prefixes
   local had_fix=false
@@ -1411,7 +1487,7 @@ pangolin_repair_db() {
       log_ok "DB repair: no issues found"
     fi
   else
-    log_warn "DB repair script did not complete cleanly — check ${LOG_FILE:-/tmp/portless-install.log}"
+    log_warn "DB repair script did not complete cleanly — check ${LOG_FILE}"
   fi
 }
 
@@ -1424,15 +1500,8 @@ pangolin_diagnose() {
 
   [[ -f "$DIAGNOSE_SCRIPT" ]] || { log_warn "diagnose_pangolin.cjs not found"; return 1; }
 
-  _pang_scp_to "$DIAGNOSE_SCRIPT" "/tmp/diagnose_pangolin.cjs" \
-    >> "${LOG_FILE:-/tmp/portless-install.log}" 2>&1 || { log_warn "Could not upload diagnose script"; return 1; }
-
   local output
-  output=$(_pang_ssh \
-    "sudo docker cp /tmp/diagnose_pangolin.cjs pangolin:/app/diagnose_pangolin.cjs && \
-     sudo docker exec pangolin node /app/diagnose_pangolin.cjs 2>&1; \
-     sudo docker exec pangolin rm -f /app/diagnose_pangolin.cjs; \
-     rm -f /tmp/diagnose_pangolin.cjs" 2>/dev/null) || true
+  output=$(_pang_run_cjs "$DIAGNOSE_SCRIPT" "2>&1" 2>/dev/null) || true
 
   echo "$output"
 }
@@ -1454,17 +1523,10 @@ pangolin_fix_404() {
 
   log_step "Fixing 404 causes in Pangolin database${extra_arg:+ (dry run)}"
 
-  _pang_scp_to "$FIX_404_SCRIPT" "/tmp/fix_404.cjs" \
-    >> "${LOG_FILE:-/tmp/portless-install.log}" 2>&1 || { log_warn "Could not upload fix_404 script"; return 1; }
-
   local output
-  output=$(_pang_ssh \
-    "sudo docker cp /tmp/fix_404.cjs pangolin:/app/fix_404.cjs && \
-     sudo docker exec pangolin node /app/fix_404.cjs ${extra_arg} 2>&1; \
-     sudo docker exec pangolin rm -f /app/fix_404.cjs; \
-     rm -f /tmp/fix_404.cjs" 2>/dev/null) || true
+  output=$(_pang_run_cjs "$FIX_404_SCRIPT" "${extra_arg} 2>&1" 2>/dev/null) || true
 
-  echo "$output" >> "${LOG_FILE:-/tmp/portless-install.log}"
+  echo "$output" >> "${LOG_FILE}"
 
   while IFS= read -r line; do
     case "$line" in
@@ -1499,28 +1561,25 @@ pangolin_fix_404() {
 #   - roleResources admin grants
 #
 pangolin_fix_all() {
-  local dry_run="${1:-}"
+  local mode="${1:-}"
   local extra_arg=""
-  [[ "$dry_run" == "--dry-run" ]] && extra_arg="--dry-run"
+  case "$mode" in
+    --dry-run) extra_arg="--dry-run" ;;
+    --force)   extra_arg="--force" ;;   # fixes 2-4 only touch existing rows with --force
+    "")        ;;
+    *)         die "Usage: manage.sh pangolin fix-all [--dry-run|--force]" ;;
+  esac
 
   _pang_init_ssh_from_state
 
   [[ -f "$FIX_PANGOLIN_SCRIPT" ]] || { log_warn "fix_pangolin.cjs not found"; return 1; }
 
-  log_step "Running comprehensive Pangolin fix${extra_arg:+ (dry run)}"
-
-  _pang_scp_to "$FIX_PANGOLIN_SCRIPT" "/tmp/fix_pangolin.cjs" \
-    >> "${LOG_FILE:-/tmp/portless-install.log}" 2>&1 \
-    || { log_warn "Could not upload fix_pangolin script"; return 1; }
+  log_step "Running comprehensive Pangolin fix${extra_arg:+ (${extra_arg#--})}"
 
   local output
-  output=$(_pang_ssh \
-    "sudo docker cp /tmp/fix_pangolin.cjs pangolin:/app/fix_pangolin.cjs && \
-     sudo docker exec pangolin node /app/fix_pangolin.cjs ${extra_arg} 2>&1; \
-     sudo docker exec pangolin rm -f /app/fix_pangolin.cjs; \
-     rm -f /tmp/fix_pangolin.cjs" 2>/dev/null) || true
+  output=$(_pang_run_cjs "$FIX_PANGOLIN_SCRIPT" "${extra_arg} 2>&1" 2>/dev/null) || true
 
-  echo "$output" >> "${LOG_FILE:-/tmp/portless-install.log}"
+  echo "$output" >> "${LOG_FILE}"
 
   while IFS= read -r line; do
     case "$line" in
@@ -1538,7 +1597,7 @@ pangolin_fix_all() {
     esac
   done <<< "$output"
 
-  if [[ -z "$dry_run" ]]; then
+  if [[ "$mode" != "--dry-run" ]]; then
     log_sub "Restarting Pangolin to pick up changes..."
     pangolin_restart
     log_ok "Done — reload https://pangolin.${_domain:-yourdomain} in your browser"
@@ -1561,17 +1620,11 @@ pangolin_set_resource_auth() {
 
   [[ -f "$SET_AUTH_SCRIPT" ]] || { log_warn "set_resource_auth.cjs not found"; return 1; }
 
-  _pang_scp_to "$SET_AUTH_SCRIPT" "/tmp/set_resource_auth.cjs" \
-    >> "${LOG_FILE:-/tmp/portless-install.log}" 2>&1 \
-    || { log_warn "Could not upload set_resource_auth script"; return 1; }
+  [[ "$resource_id" =~ ^[0-9]+$ ]] || { log_error "pangolin_set_resource_auth: resource_id must be numeric"; return 1; }
 
   local output
-  output=$(_pang_ssh \
-    "sudo docker cp /tmp/set_resource_auth.cjs pangolin:/app/set_resource_auth.cjs && \
-     sudo docker exec pangolin node /app/set_resource_auth.cjs \
-       --resource-id '${resource_id}' --sso '${sso_val}' 2>&1; \
-     sudo docker exec pangolin rm -f /app/set_resource_auth.cjs; \
-     rm -f /tmp/set_resource_auth.cjs" 2>/dev/null) || true
+  output=$(_pang_run_cjs "$SET_AUTH_SCRIPT" \
+    "--resource-id '${resource_id}' --sso '${sso_val}' 2>&1" 2>/dev/null) || true
 
   if echo "$output" | grep -q "AUTH_SET"; then
     local label

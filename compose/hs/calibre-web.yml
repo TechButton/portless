@@ -10,8 +10,7 @@ services:
     profiles: ["media", "all"]
     networks:
       - default
-    ports:
-      - "$CALIBREWEB_PORT:8083"
+    #lan-port: "$CALIBREWEB_PORT:8083"  # not published; opt in with: ./manage.sh lan-ports on <app>
     volumes:
       - $DOCKERDIR/appdata/calibre-web:/config
       - $BOOKS_DIR:/books

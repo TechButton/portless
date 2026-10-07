@@ -133,7 +133,10 @@ sudo dnf install jq        # Fedora/RHEL
 ### Services showing "Bad Gateway" (502)
 
 1. Check the app container is running: `./manage.sh status`
-2. Verify the SERVER_IP in your .env matches your actual LAN IP
+2. Since 0.8.14 Traefik targets the app's container name and container port
+   (e.g. `http://radarr:7878`) — check that the app's container is on the stack's `default`
+   or `t3_proxy` network (`docker inspect radarr`). Host-network apps (Home Assistant,
+   ESPHome, Homebridge) still use `SERVER_LAN_IP` — verify it matches your actual LAN IP
 3. Check the Traefik rule file for the app:
    ```bash
    cat ~/docker/appdata/traefik3/rules/$(hostname)/app-radarr.yml
@@ -374,7 +377,7 @@ mv /tmp/state.tmp ~/docker/.portless-state.json
 ## Getting Help
 
 1. Check the logs: `./manage.sh logs <app>`
-2. Check the install log: `cat /tmp/portless-install.log`
+2. Check the install log: `cat ~/.local/state/portless/install.log` (before 0.8.14: `/tmp/portless-install.log`)
 3. Open an issue: https://github.com/techbutton/portless/issues
 
 When reporting an issue, include:

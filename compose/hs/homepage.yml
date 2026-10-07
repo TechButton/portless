@@ -11,8 +11,7 @@ services:
     networks:
       - default
       - socket_proxy
-    ports:
-      - "$HOMEPAGE_PORT:3000"
+    #lan-port: "$HOMEPAGE_PORT:3000"  # not published; opt in with: ./manage.sh lan-ports on <app>
     volumes:
       - $DOCKERDIR/appdata/homepage:/app/config
       - /etc/localtime:/etc/localtime:ro

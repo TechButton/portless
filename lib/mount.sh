@@ -9,7 +9,7 @@ PORTLESS_MOUNT_LOADED=1
 _mount_install_pkg() {
   local pkg="$1"
   log_sub "Installing $pkg..."
-  if ! sudo apt-get install -y "$pkg" >> "${LOG_FILE:-/tmp/portless-install.log}" 2>&1; then
+  if ! sudo apt-get install -y "$pkg" >> "${LOG_FILE}" 2>&1; then
     die "Failed to install $pkg — install it manually and re-run the installer."
   fi
   log_ok "$pkg installed"

@@ -10,8 +10,7 @@ services:
     profiles: ["documents", "all"]
     networks:
       - default
-    ports:
-      - "$GOTENBERG_PORT:3000"
+    #lan-port: "$GOTENBERG_PORT:3000"  # not published; opt in with: ./manage.sh lan-ports on <app>
     volumes:
       - /etc/localtime:/etc/localtime:ro
     command:

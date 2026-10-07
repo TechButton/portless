@@ -9,8 +9,7 @@ services:
     profiles: ["apps", "starr", "all"]
     networks:
       - default
-    ports:
-      - "$PROWLARR_PORT:9696"
+    #lan-port: "$PROWLARR_PORT:9696"  # not published; opt in with: ./manage.sh lan-ports on <app>
     volumes:
       - $DOCKERDIR/appdata/prowlarr:/config
       - $DOWNLOADSDIR:/data/downloads
@@ -19,5 +18,5 @@ services:
       TZ: $TZ
       PUID: $PUID
       PGID: $PGID
-      PROWLARR__Auth__ApiKey: $PROWLARR_API_KEY
+      PROWLARR__Auth__ApiKey: ${PROWLARR_API_KEY:?PROWLARR_API_KEY must be set in .env}
     # DOCKER-LABELS-PLACEHOLDER

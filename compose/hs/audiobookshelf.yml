@@ -10,8 +10,7 @@ services:
     profiles: ["media", "all"]
     networks:
       - default
-    ports:
-      - "$ABS_PORT:80"
+    #lan-port: "$ABS_PORT:80"  # not published; opt in with: ./manage.sh lan-ports on <app>
     volumes:
       - $DOCKERDIR/appdata/audiobookshelf:/config
       - $DOCKERDIR/appdata/audiobookshelf/metadata:/metadata
