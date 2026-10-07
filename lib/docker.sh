@@ -168,12 +168,16 @@ ensure_docker_network() {
 
   if ! docker network ls --format '{{.Name}}' | grep -qx "$network"; then
     log_sub "Creating Docker network: $network"
+    # die rather than warn-and-continue: if this fails (e.g. subnet collision)
+    # and the installer proceeds anyway, `docker compose up` later silently
+    # auto-creates the network with default settings instead of the intended
+    # subnet — a much harder-to-diagnose failure discovered downstream.
     if [[ -n "$subnet" ]]; then
-      docker network create --subnet="$subnet" "$network" >> ${LOG_FILE:-/tmp/portless-install.log} 2>&1 || \
-        log_warn "Could not create network $network with subnet $subnet"
+      docker network create --subnet="$subnet" "$network" >> "${LOG_FILE:-/tmp/portless-install.log}" 2>&1 \
+        || die "Could not create network $network with subnet $subnet — check ${LOG_FILE:-/tmp/portless-install.log}"
     else
-      docker network create "$network" >> ${LOG_FILE:-/tmp/portless-install.log} 2>&1 || \
-        log_warn "Could not create network $network"
+      docker network create "$network" >> "${LOG_FILE:-/tmp/portless-install.log}" 2>&1 \
+        || die "Could not create network $network — check ${LOG_FILE:-/tmp/portless-install.log}"
     fi
   else
     log_sub "Docker network '$network' already exists"

@@ -117,19 +117,22 @@ EOF
 
   prompt_input "Headscale username/namespace (e.g. 'homelab')" "homelab"
   local hs_username="$REPLY"
+  [[ "$hs_username" =~ ^[a-z0-9][a-z0-9_-]*$ ]] \
+    || die "Headscale username/namespace must match ^[a-z0-9][a-z0-9_-]*$: $hs_username"
 
-  # Save to state
+  # Save to state — never write the plaintext SSH password (a separate
+  # write-then-blank leaves a real window where it sits in the state file).
   state_set "
     .tunnel.method = \"headscale\" |
-    .tunnel.headscale.vps_host = \"${vps_host}\" |
-    .tunnel.headscale.server_url = \"https://${hs_domain}\" |
-    .tunnel.headscale.domain = \"${hs_domain}\" |
-    .tunnel.headscale.admin_email = \"${admin_email}\" |
-    .tunnel.headscale.ssh_user = \"${ssh_user}\" |
-    .tunnel.headscale.ssh_auth = \"${ssh_auth}\" |
-    .tunnel.headscale.ssh_key = \"${ssh_key}\" |
-    .tunnel.headscale.ssh_pass = \"${ssh_pass}\" |
-    .tunnel.headscale.username = \"${hs_username}\"
+    .tunnel.headscale.vps_host = $(_jq_arg "${vps_host}") |
+    .tunnel.headscale.server_url = $(_jq_arg "https://${hs_domain}") |
+    .tunnel.headscale.domain = $(_jq_arg "${hs_domain}") |
+    .tunnel.headscale.admin_email = $(_jq_arg "${admin_email}") |
+    .tunnel.headscale.ssh_user = $(_jq_arg "${ssh_user}") |
+    .tunnel.headscale.ssh_auth = $(_jq_arg "${ssh_auth}") |
+    .tunnel.headscale.ssh_key = $(_jq_arg "${ssh_key}") |
+    .tunnel.headscale.ssh_pass = \"\" |
+    .tunnel.headscale.username = $(_jq_arg "${hs_username}")
   "
 
   HEADSCALE_VPS_HOST="$vps_host"
@@ -147,9 +150,7 @@ EOF
   headscale_create_user "$hs_username"
   headscale_get_preauth_key "$hs_username"
 
-  # Don't persist SSH password in state
   if [[ "$ssh_auth" == "password" ]]; then
-    state_set ".tunnel.headscale.ssh_pass = \"\""
     log_warn "SSH password not saved to state. Set up SSH key access for future management."
   fi
 
@@ -188,17 +189,21 @@ headscale_wizard_existing() {
 
   prompt_input "Headscale username/namespace" "portless"
   local hs_username="$REPLY"
+  [[ "$hs_username" =~ ^[a-z0-9][a-z0-9_-]*$ ]] \
+    || die "Headscale username/namespace must match ^[a-z0-9][a-z0-9_-]*$: $hs_username"
 
+  # Never persist the plaintext SSH password to state.
   state_set "
     .tunnel.method = \"headscale\" |
-    .tunnel.headscale.server_url = \"${server_url}\" |
-    .tunnel.headscale.vps_host = \"${vps_host}\" |
-    .tunnel.headscale.ssh_user = \"${ssh_user}\" |
-    .tunnel.headscale.ssh_auth = \"${ssh_auth}\" |
-    .tunnel.headscale.ssh_key = \"${ssh_key}\" |
-    .tunnel.headscale.ssh_pass = \"${ssh_pass}\" |
-    .tunnel.headscale.username = \"${hs_username}\"
+    .tunnel.headscale.server_url = $(_jq_arg "${server_url}") |
+    .tunnel.headscale.vps_host = $(_jq_arg "${vps_host}") |
+    .tunnel.headscale.ssh_user = $(_jq_arg "${ssh_user}") |
+    .tunnel.headscale.ssh_auth = $(_jq_arg "${ssh_auth}") |
+    .tunnel.headscale.ssh_key = $(_jq_arg "${ssh_key}") |
+    .tunnel.headscale.ssh_pass = \"\" |
+    .tunnel.headscale.username = $(_jq_arg "${hs_username}")
   "
+  [[ "$ssh_auth" == "password" ]] && log_warn "SSH password not saved to state. Set up SSH key access for future management."
 
   HEADSCALE_VPS_HOST="$vps_host"
   HEADSCALE_SSH_USER="$ssh_user"
@@ -211,7 +216,7 @@ headscale_wizard_existing() {
   fi
 
   log_sub "Creating user '${hs_username}' if it doesn't exist..."
-  _hs_ssh "docker exec headscale headscale users create ${hs_username} 2>/dev/null || true" || true
+  _hs_ssh "docker exec headscale headscale users create ${hs_username@Q} 2>/dev/null || true" || true
 
   headscale_get_preauth_key "$hs_username"
 
@@ -296,6 +301,8 @@ REMOTE
 
 headscale_create_user() {
   local username="$1"
+  [[ "$username" =~ ^[a-z0-9][a-z0-9_-]*$ ]] \
+    || die "headscale_create_user: invalid username/namespace: $username"
   log_sub "Creating Headscale user '${username}'..."
   _hs_ssh "docker exec headscale headscale users create ${username} 2>/dev/null || true"
   log_ok "User '${username}' ready"
@@ -303,6 +310,8 @@ headscale_create_user() {
 
 headscale_get_preauth_key() {
   local username="$1"
+  [[ "$username" =~ ^[a-z0-9][a-z0-9_-]*$ ]] \
+    || die "headscale_get_preauth_key: invalid username/namespace: $username"
   log_sub "Generating pre-auth key for '${username}'..."
 
   local preauth_key
@@ -315,7 +324,7 @@ headscale_get_preauth_key() {
   [[ -n "$preauth_key" ]] \
     || die "Failed to generate pre-auth key — check Headscale is running on VPS"
 
-  state_set ".tunnel.headscale.preauth_key = \"${preauth_key}\""
+  state_set ".tunnel.headscale.preauth_key = $(_jq_arg "${preauth_key}")"
   HEADSCALE_PREAUTH_KEY="$preauth_key"
   log_ok "Pre-auth key generated (valid 30 days)"
 }
@@ -331,6 +340,22 @@ headscale_setup_compose() {
   preauth_key=$(state_get '.tunnel.headscale.preauth_key')
   hostname=$(state_get '.hostname')
 
+  # Write the pre-auth key to a restricted env file (600) rather than embedding
+  # it in the compose file where it is visible in plain text to any local user
+  # (the compose file itself is not chmod'd and typically ends up world-readable).
+  local secrets_dir
+  secrets_dir="$(dirname "$compose_file")/secrets"
+  ensure_dir "$secrets_dir"
+  local hs_env_file="${secrets_dir}/headscale.env"
+  printf 'TS_AUTHKEY=%s\nTS_LOGIN_SERVER=%s\n' "$preauth_key" "$server_url" > "$hs_env_file"
+  chmod 600 "$hs_env_file"
+  log_sub "Headscale pre-auth key written to ${hs_env_file} (mode 600)"
+
+  if grep -q "container_name: tailscale" "$compose_file" 2>/dev/null; then
+    log_sub "tailscale (Headscale client) already in compose — env file updated"
+    return 0
+  fi
+
   cat >> "$compose_file" <<EOF
 
   ########## HEADSCALE CLIENT (Tailscale → self-hosted control plane) ##########
@@ -339,9 +364,9 @@ headscale_setup_compose() {
     container_name: tailscale
     restart: unless-stopped
     hostname: ${hostname}
+    env_file:
+      - ./secrets/headscale.env
     environment:
-      - TS_AUTHKEY=${preauth_key}
-      - TS_LOGIN_SERVER=${server_url}
       - TS_STATE_DIR=/var/lib/tailscale
       - TS_USERSPACE=false
       - TS_ACCEPT_DNS=false

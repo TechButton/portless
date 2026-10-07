@@ -105,6 +105,13 @@ _check_resume() {
       log_info "Use ./manage.sh to manage your existing stack."
       exit 0
     fi
+    # Move the old state file aside rather than leaving it in place — otherwise
+    # every _phase_is_done check below still reads "complete" from it, main()
+    # skips every phase, and the "Already complete" log lines crash under set -u
+    # referencing CFG_* variables that were never (re)populated this run.
+    local backup="${candidate}.bak.$(date +%Y%m%d-%H%M%S 2>/dev/null || echo old)"
+    mv "$candidate" "$backup" 2>/dev/null \
+      && log_info "Previous state backed up to: $backup"
     return 0
   fi
 
@@ -119,7 +126,14 @@ _check_resume() {
   echo -e "  State:    ${CYAN}${candidate}${RESET}"
   echo ""
   ans_prompt_yn "RESUME" "Resume from where you left off?" "Y" || true
-  [[ "${REPLY^^}" == "Y" ]] && _restore_cfg_from_state "$candidate"
+  if [[ "${REPLY^^}" == "Y" ]]; then
+    _restore_cfg_from_state "$candidate"
+  fi
+  # Explicit return 0 — this function is called bare in main() under set -e,
+  # so returning the exit status of "did the user say yes" (1 when they
+  # decline to resume, which is a perfectly normal outcome, not an error)
+  # would silently abort the entire installer the moment someone answers No.
+  return 0
 }
 
 _restore_cfg_from_state() {
@@ -205,6 +219,7 @@ _migrate_via_ssh() {
 
   prompt_input "SSH port" "22"
   local old_port="$REPLY"
+  validate_port "$old_port" || die "Invalid SSH port: $old_port"
 
   prompt_input "Path to SSH private key" "$HOME/.ssh/id_rsa"
   local old_key="$REPLY"
@@ -224,11 +239,14 @@ _migrate_via_ssh() {
     esac
   fi
 
-  local ssh_opts="-i ${old_key} -p ${old_port} -o StrictHostKeyChecking=accept-new -o ConnectTimeout=10 -o BatchMode=yes"
+  local ssh_opts=(-i "$old_key" -p "$old_port" -o StrictHostKeyChecking=accept-new -o ConnectTimeout=10 -o BatchMode=yes)
+  # Pre-quoted string form for rsync's -e, which takes a single command string
+  # it re-splits itself — printf %q ensures old_key/old_port can't inject extra options.
+  local ssh_opts_str
+  ssh_opts_str=$(printf '%q ' ssh "${ssh_opts[@]}")
 
   log_sub "Testing SSH connection to ${old_user}@${old_host}..."
-  # shellcheck disable=SC2086
-  if ! ssh $ssh_opts "${old_user}@${old_host}" "echo OK" &>/dev/null; then
+  if ! ssh "${ssh_opts[@]}" "${old_user}@${old_host}" "echo OK" &>/dev/null; then
     log_error "Cannot connect to ${old_user}@${old_host}:${old_port} with key ${old_key}"
     log_warn "From the OLD server, run:"
     log_warn "  ssh-copy-id -i ${old_key}.pub ${old_user}@$(hostname -I | awk '{print $1}')"
@@ -262,7 +280,7 @@ _migrate_via_ssh() {
 
   log_sub "Copying appdata... (progress in ${LOG_FILE})"
   if rsync -avz --progress \
-      -e "ssh $ssh_opts" \
+      -e "$ssh_opts_str" \
       --exclude 'plex/Library/Application Support/Plex Media Server/Cache/' \
       --exclude 'plex/Library/Application Support/Plex Media Server/Codecs/' \
       "${old_user}@${old_host}:${old_dockerdir}/appdata/" \
@@ -275,7 +293,7 @@ _migrate_via_ssh() {
 
   log_sub "Copying secrets..."
   if rsync -avz \
-      -e "ssh $ssh_opts" \
+      -e "$ssh_opts_str" \
       "${old_user}@${old_host}:${old_dockerdir}/secrets/" \
       "${CFG_DOCKERDIR}/secrets/" \
       >> "$LOG_FILE" 2>&1; then
@@ -516,7 +534,15 @@ phase1_system_check() {
           _abs_answers="$(realpath "$_abs_answers" 2>/dev/null || echo "$_abs_answers")"
         fi
         log_info "Restarting with docker group active..."
-        exec sg docker -c "bash \"${SCRIPT_DIR}/install.sh\"${_abs_answers:+ --answers \"${_abs_answers}\"}"
+        # sg -c hands its argument to a shell for a second round of parsing, so every
+        # interpolated value must be individually %q-quoted to prevent a crafted
+        # --answers path from breaking out of the string and injecting commands.
+        local _reexec_cmd
+        _reexec_cmd=$(printf 'bash %q' "${SCRIPT_DIR}/install.sh")
+        if [[ -n "$_abs_answers" ]]; then
+          _reexec_cmd+=$(printf ' --answers %q' "$_abs_answers")
+        fi
+        exec sg docker -c "$_reexec_cmd"
       fi
     else
       die "Docker is required. Install it manually: https://docs.docker.com/engine/install/"
@@ -594,12 +620,14 @@ phase2_basic_config() {
   state_set_kv "hostname" "$CFG_HOSTNAME"
   state_set_kv "dockerdir" "$CFG_DOCKERDIR"
   # Save phase 2 vars for resume
+  [[ "$CFG_PUID" =~ ^[0-9]+$ ]] || die "PUID must be numeric: $CFG_PUID"
+  [[ "$CFG_PGID" =~ ^[0-9]+$ ]] || die "PGID must be numeric: $CFG_PGID"
   state_set "
-    .install.user     = \"$CFG_USER\" |
+    .install.user     = $(_jq_arg "$CFG_USER") |
     .install.puid     = $CFG_PUID |
     .install.pgid     = $CFG_PGID |
-    .install.timezone = \"$CFG_TIMEZONE\" |
-    .install.datadir  = \"$CFG_DATADIR\"
+    .install.timezone = $(_jq_arg "$CFG_TIMEZONE") |
+    .install.datadir  = $(_jq_arg "$CFG_DATADIR")
   "
 
   # Create Docker directory structure first — secrets dir must exist before
@@ -723,8 +751,8 @@ phase3_domain_network() {
   state_set_kv "domain" "$CFG_DOMAIN"
   state_set_kv "server_ip" "$CFG_SERVER_IP"
   state_set "
-    .install.cf_email     = \"${CFG_CF_EMAIL:-}\" |
-    .install.dns_provider = \"$CFG_DNS_PROVIDER\"
+    .install.cf_email     = $(_jq_arg "${CFG_CF_EMAIL:-}") |
+    .install.dns_provider = $(_jq_arg "$CFG_DNS_PROVIDER")
   "
 
   log_ok "Domain & network configured"
@@ -858,7 +886,7 @@ phase4_app_selection() {
 
     # Persist to state
     app_state_set_installed "$app" "$port" "$APP_DEFAULT_SUBDOMAIN"
-    state_set ".apps[\"$app\"].auth_type = \"${APP_AUTH}\""
+    state_set ".apps[$(_jq_arg "$app")].auth_type = $(_jq_arg "${APP_AUTH}")"
 
     log_sub "  ${app}: port ${port} → https://${APP_DEFAULT_SUBDOMAIN}.${CFG_DOMAIN}"
   done
@@ -951,17 +979,18 @@ EOF
         pangolin_wizard_fresh
       else
         pangolin_wizard_existing
+        [[ "${PANGOLIN_SITE_ID:-0}" =~ ^[0-9]+$ ]] || die "PANGOLIN_SITE_ID must be numeric: ${PANGOLIN_SITE_ID:-0}"
         state_set "
           .tunnel.method = \"pangolin\" |
           .tunnel.pangolin.enabled = true |
-          .tunnel.pangolin.vps_host = \"${PANGOLIN_VPS_HOST:-}\" |
-          .tunnel.pangolin.org_id = \"${PANGOLIN_ORG_ID:-}\" |
+          .tunnel.pangolin.vps_host = $(_jq_arg "${PANGOLIN_VPS_HOST:-}") |
+          .tunnel.pangolin.org_id = $(_jq_arg "${PANGOLIN_ORG_ID:-}") |
           .tunnel.pangolin.site_id = ${PANGOLIN_SITE_ID:-0} |
-          .tunnel.pangolin.newt_id = \"${NEWT_ID:-}\" |
-          .tunnel.pangolin.newt_secret = \"${NEWT_SECRET:-}\" |
-          .tunnel.pangolin.ssh_user = \"${PANGOLIN_SSH_USER:-root}\" |
-          .tunnel.pangolin.ssh_auth = \"${PANGOLIN_SSH_AUTH:-key}\" |
-          .tunnel.pangolin.ssh_key = \"${PANGOLIN_SSH_KEY:-}\"
+          .tunnel.pangolin.newt_id = $(_jq_arg "${NEWT_ID:-}") |
+          .tunnel.pangolin.newt_secret = $(_jq_arg "${NEWT_SECRET:-}") |
+          .tunnel.pangolin.ssh_user = $(_jq_arg "${PANGOLIN_SSH_USER:-root}") |
+          .tunnel.pangolin.ssh_auth = $(_jq_arg "${PANGOLIN_SSH_AUTH:-key}") |
+          .tunnel.pangolin.ssh_key = $(_jq_arg "${PANGOLIN_SSH_KEY:-}")
         "
       fi
       log_ok "Pangolin configured — remote access ready"
@@ -1058,7 +1087,7 @@ _gen_env_file() {
   # Downloads directory (may differ from media dir on some setups)
   ans_prompt_input "DOWNLOADSDIR" "Downloads directory" "${CFG_DATADIR}/downloads"
   CFG_DOWNLOADSDIR="$REPLY"
-  state_set ".install.downloadsdir = \"$CFG_DOWNLOADSDIR\""
+  state_set ".install.downloadsdir = $(_jq_arg "$CFG_DOWNLOADSDIR")"
 
   render_template "${SCRIPT_DIR}/templates/env.template" "$env_file" \
     "GENERATED_DATE=$(date '+%Y-%m-%d %H:%M:%S')" \
@@ -1157,7 +1186,7 @@ EOF
 
   # TinyAuth SSO
   if [[ "$_auth_system" == "tinyauth" ]]; then
-    tinyauth_write_compose_service "$compose_out"
+    tinyauth_write_compose_service "$compose_out" "$_access_mode"
   fi
 
   # Include selected apps

@@ -48,13 +48,18 @@ _mount_nfs_one() {
     for try_ver in "$nfs_ver" $( [[ "$nfs_ver" == "4" ]] && echo "3" ); do
       [[ "$try_ver" == "$nfs_ver" ]] || log_warn "NFSv4 failed — retrying with NFSv3..."
       log_sub "Mounting ${nfs_server}:${export_path} → ${local_dir} (NFSv${try_ver})..."
-      if sudo mount -t nfs -o "nfsvers=${try_ver}" "${nfs_server}:${export_path}" "$local_dir"; then
+      # nosuid,nodev,noexec: this is a media/data mount, not somewhere anything
+      # should ever need to run as a setuid/device/executable — blocks a
+      # compromised or malicious NFS server from planting one to escalate
+      # privilege on this host.
+      if sudo mount -t nfs -o "nfsvers=${try_ver},nosuid,nodev,noexec" "${nfs_server}:${export_path}" "$local_dir"; then
         log_ok "Mounted → ${local_dir}"
         [[ "$try_ver" != "$nfs_ver" ]] && log_sub "Used NFSv3 (server does not support NFSv4)"
-        sudo chown "${user}:${user}" "$local_dir" 2>/dev/null || true
+        sudo chown "${user}:${user}" "$local_dir" 2>/dev/null \
+          || log_warn "Could not chown ${local_dir} to ${user} (common with root_squash NFS servers) — verify the container user can actually write to this mount"
 
         # Add fstab entry using the version that actually worked
-        local fstab_entry="${nfs_server}:${export_path} ${local_dir} nfs nfsvers=${try_ver},defaults,_netdev,nofail 0 0"
+        local fstab_entry="${nfs_server}:${export_path} ${local_dir} nfs nfsvers=${try_ver},nosuid,nodev,noexec,defaults,_netdev,nofail 0 0"
         if grep -qsF "$local_dir" /etc/fstab; then
           log_warn "fstab entry for ${local_dir} already exists — skipped"
         else
@@ -163,11 +168,26 @@ _mount_nfs() {
       prompt_input "Folder name (will be created under ${mountpoint}/)" ""
       folder_name="$REPLY"
       [[ -n "$folder_name" ]] || { log_warn "No name given — skipping"; continue; }
+      # Reject path traversal / absolute paths — this is a single directory
+      # name under $mountpoint, not an arbitrary filesystem path.
+      if [[ "$folder_name" == */* || "$folder_name" == "." || "$folder_name" == ".." ]]; then
+        log_warn "Folder name must be a single directory name (no '/' or '..') — skipping"
+        continue
+      fi
     else
       folder_name="$share_type"
     fi
 
     local local_dir="${mountpoint}/${folder_name}"
+    # Canonicalize and verify the resolved path is still under $mountpoint —
+    # belt-and-suspenders against the check above.
+    local resolved_dir
+    resolved_dir="$(realpath -m -- "$local_dir")"
+    case "$resolved_dir" in
+      "${mountpoint%/}"/*) ;;
+      *) log_warn "Resolved mount path '$resolved_dir' escapes ${mountpoint} — skipping"; continue ;;
+    esac
+    local_dir="$resolved_dir"
 
     if _mount_nfs_one "$nfs_server" "$export_path" "$local_dir" "$nfs_ver" "$user"; then
       mounted_count=$(( mounted_count + 1 ))
@@ -227,17 +247,22 @@ _mount_smb() {
     sudo mkdir -p "$mountpoint" || die "Failed to create mount point $mountpoint"
   fi
 
+  # nosuid,nodev,noexec: block a compromised/malicious SMB server from planting
+  # a setuid/device/executable file that runs with local privilege.
+  # file_mode/dir_mode: scope access to just this uid/gid instead of falling
+  # back to the server-reported (often world-readable) permission bits.
+  local smb_opts="credentials=${creds_file},uid=${uid},gid=${gid},iocharset=utf8,file_mode=0660,dir_mode=0770,nosuid,nodev,noexec"
+
   # Test mount
   log_sub "Testing SMB mount (//${smb_server}/${smb_share} → $mountpoint)..."
-  if ! sudo mount -t cifs "//${smb_server}/${smb_share}" "$mountpoint" \
-      -o "credentials=${creds_file},uid=${uid},gid=${gid},iocharset=utf8"; then
+  if ! sudo mount -t cifs "//${smb_server}/${smb_share}" "$mountpoint" -o "$smb_opts"; then
     die "SMB mount failed. Verify the server address, share name, and credentials."
   fi
   log_ok "SMB mount succeeded"
 
   # fstab entry — credentials path is stored in dockerdir/secrets (root-readable)
   # _netdev waits for network; nofail allows boot even if the server is unreachable
-  local fstab_entry="//${smb_server}/${smb_share} ${mountpoint} cifs credentials=${creds_file},uid=${uid},gid=${gid},iocharset=utf8,_netdev,nofail 0 0"
+  local fstab_entry="//${smb_server}/${smb_share} ${mountpoint} cifs ${smb_opts},_netdev,nofail 0 0"
 
   if grep -qsF "$mountpoint" /etc/fstab; then
     log_warn "An entry for $mountpoint already exists in /etc/fstab — skipping fstab update."
@@ -249,7 +274,7 @@ _mount_smb() {
   fi
 
   # Log the entry with password hidden
-  log_sub "Entry: //${smb_server}/${smb_share} ${mountpoint} cifs credentials=<hidden>,uid=${uid},gid=${gid},iocharset=utf8,_netdev,nofail 0 0"
+  log_sub "Entry: //${smb_server}/${smb_share} ${mountpoint} cifs credentials=<hidden>,uid=${uid},gid=${gid},iocharset=utf8,file_mode=0660,dir_mode=0770,nosuid,nodev,noexec,_netdev,nofail 0 0"
 }
 
 # ─── Public entrypoint ───────────────────────────────────────────────────────
@@ -277,9 +302,21 @@ setup_data_dir() {
   #    manually mounted shares before running the installer.
   local existing_mounts
   existing_mounts=$(awk -v base="$base" '
+    # /proc/mounts octal-escapes space (\040), tab (\011), backslash (\134),
+    # and newline (\012) in path fields — decode $2 before comparing, or a
+    # base path containing any of those characters (most commonly a space)
+    # would never match its escaped form here.
+    function unescape(s) {
+      gsub(/\\040/, " ", s); gsub(/\\011/, "\t", s)
+      gsub(/\\134/, "\\", s); gsub(/\\012/, "\n", s)
+      return s
+    }
+    {
+      mp = unescape($2)
+    }
     ($3 == "nfs" || $3 == "nfs4" || $3 == "cifs") &&
-    ($2 == base || substr($2, 1, length(base)+1) == base "/") {
-      printf "  %-30s  %s  ←  %s\n", $2, $3, $1
+    (mp == base || substr(mp, 1, length(base)+1) == base "/") {
+      printf "  %-30s  %s  ←  %s\n", mp, $3, $1
     }
   ' /proc/mounts)
 

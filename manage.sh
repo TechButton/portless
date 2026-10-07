@@ -111,6 +111,8 @@ cmd_add() {
   # Ask for subdomain customization
   prompt_input "Subdomain for $app" "$APP_DEFAULT_SUBDOMAIN"
   local subdomain="$REPLY"
+  [[ "$subdomain" =~ ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$ ]] \
+    || die "Subdomain must be a valid DNS label (lowercase letters, digits, hyphens): $subdomain"
 
   prompt_input "Host port for $app" "$APP_DEFAULT_HOST_PORT"
   local port="$REPLY"
@@ -119,9 +121,12 @@ cmd_add() {
   local domain
   domain=$(state_get '.domain')
 
-  # Update state
-  app_state_set_installed "$app" "$port" "$subdomain"
-  state_set ".apps[\"$app\"].auth_type = \"${APP_AUTH}\""
+  # NOTE: state is deliberately NOT marked "installed" yet — that happens at
+  # the end, only once the compose/Traefik/Pangolin steps below have actually
+  # succeeded. Marking it here first meant a failure in any of those steps
+  # (which `die` aborts the whole script on) left state saying the app was
+  # installed when nothing had actually been set up, and a retry would then
+  # refuse to finish setup because `app_is_installed` only checks state.
 
   # Copy compose snippet if available
   local hostname
@@ -160,6 +165,12 @@ cmd_add() {
     log_info "Add remote access later with: ./manage.sh pangolin add $app"
   fi
 
+  # Now that compose/Traefik/Pangolin setup has succeeded, record the app as
+  # installed (see note above cmd_add's compose-snippet step for why this is
+  # deliberately last, not first).
+  app_state_set_installed "$app" "$port" "$subdomain"
+  state_set ".apps[$(_jq_arg "$app")].auth_type = $(_jq_arg "${APP_AUTH}")"
+
   # Start the new service
   if prompt_yn "Start $app now?" "Y"; then
     docker compose \
@@ -184,9 +195,18 @@ cmd_remove() {
       local resource_id
       resource_id=$(state_get ".apps[\"$app\"].pangolin_resource_id")
       log_sub "Removing Pangolin resource..."
-      pangolin_remove_resource "$resource_id" && \
-        app_state_remove_pangolin "$app" && \
-        pangolin_restart
+      # A bare `&&`-chain here would, under set -e, abort this whole function
+      # (and the container-stop/rm/Traefik-removal steps below it) the moment
+      # pangolin_remove_resource fails — even though the user already
+      # confirmed the destructive prompt above. Wrap in an if so a Pangolin-side
+      # failure is reported but doesn't block removing the rest of the app.
+      if pangolin_remove_resource "$resource_id" \
+          && app_state_remove_pangolin "$app" \
+          && pangolin_restart; then
+        log_ok "Pangolin resource removed"
+      else
+        log_warn "Could not fully remove the Pangolin resource for $app — you may need to clean it up manually on the VPS. Continuing with local removal..."
+      fi
     fi
 
     # Stop container
@@ -433,16 +453,17 @@ EOF
   else
     # Existing instance
     pangolin_wizard_existing
+    [[ "${PANGOLIN_SITE_ID:-0}" =~ ^[0-9]+$ ]] || die "PANGOLIN_SITE_ID must be numeric: ${PANGOLIN_SITE_ID:-0}"
     state_set "
       .pangolin.enabled = true |
-      .pangolin.vps_host = \"${PANGOLIN_VPS_HOST:-}\" |
-      .pangolin.org_id = \"${PANGOLIN_ORG_ID:-}\" |
+      .pangolin.vps_host = $(_jq_arg "${PANGOLIN_VPS_HOST:-}") |
+      .pangolin.org_id = $(_jq_arg "${PANGOLIN_ORG_ID:-}") |
       .pangolin.site_id = ${PANGOLIN_SITE_ID:-0} |
-      .pangolin.newt_id = \"${NEWT_ID:-}\" |
-      .pangolin.newt_secret = \"${NEWT_SECRET:-}\" |
-      .pangolin.ssh_user = \"${PANGOLIN_SSH_USER:-root}\" |
-      .pangolin.ssh_auth = \"${PANGOLIN_SSH_AUTH:-key}\" |
-      .pangolin.ssh_key = \"${PANGOLIN_SSH_KEY:-}\"
+      .pangolin.newt_id = $(_jq_arg "${NEWT_ID:-}") |
+      .pangolin.newt_secret = $(_jq_arg "${NEWT_SECRET:-}") |
+      .pangolin.ssh_user = $(_jq_arg "${PANGOLIN_SSH_USER:-root}") |
+      .pangolin.ssh_auth = $(_jq_arg "${PANGOLIN_SSH_AUTH:-key}") |
+      .pangolin.ssh_key = $(_jq_arg "${PANGOLIN_SSH_KEY:-}")
     "
   fi
 
@@ -485,9 +506,13 @@ _pangolin_add_single() {
   local internal_port
   internal_port=$(pangolin_alloc_port)
 
+  # Capturing the exit status inside the `if` condition (rather than a bare
+  # assignment followed by `[[ $? -eq 0 ]]`) matters under `set -e`: a bare
+  # `resource_id=$(...)` failing would abort the whole script immediately,
+  # making the else branch below unreachable dead code.
   local resource_id
-  resource_id=$(pangolin_register_resource "$app" "$subdomain" "$service_port" "$internal_port")
-  if [[ $? -eq 0 && -n "$resource_id" ]]; then
+  if resource_id=$(pangolin_register_resource "$app" "$subdomain" "$service_port" "$internal_port") \
+      && [[ -n "$resource_id" ]]; then
     app_state_set_pangolin "$app" "$resource_id" "$internal_port"
     pangolin_restart
     pangolin_restart_newt
@@ -772,10 +797,15 @@ _cmd_crowdsec_setup() {
 
   [[ -n "$api_key" ]] || { log_error "Failed to generate CrowdSec bouncer API key"; return 1; }
 
-  # Write to .env file
+  # Write to .env file (no sed — avoids metachar injection from a crafted api_key)
   local env_file="${dockerdir}/.env"
   if grep -q "^CROWDSEC_TRAEFIK_BOUNCER_API_KEY=" "$env_file" 2>/dev/null; then
-    sed -i "s|^CROWDSEC_TRAEFIK_BOUNCER_API_KEY=.*|CROWDSEC_TRAEFIK_BOUNCER_API_KEY=${api_key}|" "$env_file"
+    local tmp_env
+    tmp_env=$(mktemp)
+    grep -v "^CROWDSEC_TRAEFIK_BOUNCER_API_KEY=" "$env_file" > "$tmp_env"
+    printf 'CROWDSEC_TRAEFIK_BOUNCER_API_KEY=%s\n' "$api_key" >> "$tmp_env"
+    cat "$tmp_env" > "$env_file"
+    rm -f "$tmp_env"
   else
     printf '\nCROWDSEC_TRAEFIK_BOUNCER_API_KEY=%s\n' "$api_key" >> "$env_file"
   fi
@@ -886,7 +916,7 @@ EOF
   traefik_write_compose_service "$compose_file" "$access_mode" "$auth_system"
 
   [[ "$crowdsec_enabled" == "true" ]] && crowdsec_write_compose_service "$compose_file"
-  [[ "$auth_system" == "tinyauth" ]]  && tinyauth_write_compose_service "$compose_file"
+  [[ "$auth_system" == "tinyauth" ]]  && tinyauth_write_compose_service "$compose_file" "$access_mode"
 
   # Installed apps
   local SCRIPT_DIR

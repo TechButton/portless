@@ -95,15 +95,28 @@ state_get() {
 }
 
 # state_set <jq_filter>  e.g. state_set '.hostname = "themedia"'
+#
+# Locked against ${STATE_FILE}.lock so two concurrent install/manage
+# invocations can't race on the read-jq-mv sequence and silently drop
+# whichever write loses. Callers that need an atomic read-modify-write
+# spanning more than one jq call (e.g. pangolin_next_port) must not call
+# state_set from inside their own lock — take the lock directly instead,
+# since flock is per-fd and a second flock in the same process on a fresh
+# fd for the same file will block on itself.
 state_set() {
   local filter="$1"
   require_command jq
-  local tmp
-  tmp=$(mktemp)
-  jq "$filter" "$STATE_FILE" > "$tmp" && mv "$tmp" "$STATE_FILE" || {
-    rm -f "$tmp"
-    die "Failed to update state file with filter: $filter"
-  }
+  (
+    flock -x 200
+    local tmp
+    tmp=$(mktemp)
+    if jq "$filter" "$STATE_FILE" > "$tmp"; then
+      mv "$tmp" "$STATE_FILE"
+    else
+      rm -f "$tmp"
+      exit 1
+    fi
+  ) 200>"${STATE_FILE}.lock" || die "Failed to update state file with filter: $filter"
 }
 
 # state_set_kv <key> <value>  — sets top-level string key
@@ -111,6 +124,15 @@ state_set_kv() {
   local key="$1"
   local value="$2"
   state_set ".${key} = $(jq -n --arg v "$value" '$v')"
+}
+
+# _jq_arg <value>  — renders a raw string as a safely-quoted JSON string
+# literal for splicing into a jq filter built by string interpolation.
+# Use this instead of hand-written \"$var\" anywhere a filter embeds
+# free-text input (paths, hostnames, emails, secrets, user-entered names).
+_jq_arg() {
+  require_command jq
+  jq -n --arg v "$1" '$v'
 }
 
 # state_set_num <key> <number>
@@ -137,28 +159,69 @@ pangolin_state_enable() {
   local vps_host="$1"
   local org_id="$2"
   local site_id="$3"
+  [[ "$site_id" =~ ^[0-9]+$ ]] || die "pangolin_state_enable: site_id must be numeric: $site_id"
   state_set "
     .tunnel.method = \"pangolin\" |
     .tunnel.pangolin.enabled = true |
-    .tunnel.pangolin.vps_host = \"$vps_host\" |
-    .tunnel.pangolin.org_id = \"$org_id\" |
+    .tunnel.pangolin.vps_host = $(_jq_arg "$vps_host") |
+    .tunnel.pangolin.org_id = $(_jq_arg "$org_id") |
     .tunnel.pangolin.site_id = $site_id
   "
 }
 
 pangolin_next_port() {
-  local current
-  current=$(state_get '.tunnel.pangolin.next_internal_port')
-  current="${current:-65400}"
-  if (( current >= 65535 )); then
-    die "Pangolin internal port range exhausted (reached ${current}). Cannot allocate more ports."
-  fi
-  if (( current >= 65500 )); then
-    log_warn "Pangolin internal port range nearly exhausted (current: ${current}). Consider reviewing allocated ports."
-  fi
-  local next=$((current + 1))
-  state_set ".tunnel.pangolin.next_internal_port = $next"
-  echo "$current"
+  require_command jq
+  # The read, increment, and write must happen under a single lock — taking
+  # separate locks for a state_get then a state_set leaves a window where two
+  # concurrent callers both read the same value and both allocate the same port.
+  #
+  # Note: the subshell below writes its result to a temp file rather than
+  # being captured via `result=$(...) 200>lockfile` — combining a command
+  # substitution with an fd redirection on the same statement causes bash to
+  # hand fd 200 to the wrong subshell ("flock: 200: Bad file descriptor"),
+  # silently running the body unlocked. Writing to a file sidesteps that.
+  local result_file
+  result_file=$(mktemp)
+  (
+    flock -x 200
+    local current
+    current=$(jq -r '.tunnel.pangolin.next_internal_port // empty' "$STATE_FILE" 2>/dev/null)
+    current="${current:-65400}"
+    if (( current >= 65535 )); then
+      echo "EXHAUSTED:${current}" > "$result_file"
+      exit 1
+    fi
+    local next=$((current + 1))
+    local tmp
+    tmp=$(mktemp)
+    if jq ".tunnel.pangolin.next_internal_port = ${next}" "$STATE_FILE" > "$tmp"; then
+      mv "$tmp" "$STATE_FILE"
+    else
+      rm -f "$tmp"
+      echo "WRITE_FAILED:${current}" > "$result_file"
+      exit 1
+    fi
+    echo "OK:${current}" > "$result_file"
+  ) 200>"${STATE_FILE}.lock"
+
+  local result
+  result=$(cat "$result_file")
+  rm -f "$result_file"
+
+  case "$result" in
+    OK:*)
+      current="${result#OK:}"
+      (( current >= 65500 )) \
+        && log_warn "Pangolin internal port range nearly exhausted (current: ${current}). Consider reviewing allocated ports."
+      echo "$current"
+      ;;
+    EXHAUSTED:*)
+      die "Pangolin internal port range exhausted (reached ${result#EXHAUSTED:}). Cannot allocate more ports."
+      ;;
+    *)
+      die "Failed to allocate next Pangolin internal port."
+      ;;
+  esac
 }
 
 tunnel_method() {
@@ -175,12 +238,13 @@ app_state_set_installed() {
   local subdomain="${3:-$app}"
   local domain
   domain=$(state_get '.domain')
+  [[ "$port" =~ ^[0-9]+$ ]] || die "app_state_set_installed: port must be numeric: $port"
 
   state_set "
-    .apps[\"$app\"].installed = true |
-    .apps[\"$app\"].port = $port |
-    .apps[\"$app\"].subdomain = \"$subdomain\" |
-    .apps[\"$app\"].domain = \"${subdomain}.${domain}\"
+    .apps[$(_jq_arg "$app")].installed = true |
+    .apps[$(_jq_arg "$app")].port = $port |
+    .apps[$(_jq_arg "$app")].subdomain = $(_jq_arg "$subdomain") |
+    .apps[$(_jq_arg "$app")].domain = $(_jq_arg "${subdomain}.${domain}")
   "
 }
 
@@ -190,24 +254,26 @@ app_state_set_pangolin() {
   local app="$1"
   local resource_id="$2"
   local internal_port="$3"
+  [[ "$resource_id" =~ ^[0-9]+$ ]]   || die "app_state_set_pangolin: resource_id must be numeric: $resource_id"
+  [[ "$internal_port" =~ ^[0-9]+$ ]] || die "app_state_set_pangolin: internal_port must be numeric: $internal_port"
 
   state_set "
-    .apps[\"$app\"].pangolin_resource_id = $resource_id |
-    .apps[\"$app\"].internal_port = $internal_port
+    .apps[$(_jq_arg "$app")].pangolin_resource_id = $resource_id |
+    .apps[$(_jq_arg "$app")].internal_port = $internal_port
   "
 }
 
 app_state_remove_pangolin() {
   local app="$1"
   state_set "
-    del(.apps[\"$app\"].pangolin_resource_id) |
-    del(.apps[\"$app\"].internal_port)
+    del(.apps[$(_jq_arg "$app")].pangolin_resource_id) |
+    del(.apps[$(_jq_arg "$app")].internal_port)
   "
 }
 
 app_state_remove() {
   local app="$1"
-  state_set "del(.apps[\"$app\"])"
+  state_set "del(.apps[$(_jq_arg "$app")])"
 }
 
 app_is_installed() {

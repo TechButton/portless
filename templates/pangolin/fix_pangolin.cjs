@@ -3,7 +3,11 @@
  * fix_pangolin.cjs — Comprehensive Pangolin DB repair
  *
  * Run inside the pangolin container:
- *   node /app/fix_pangolin.cjs [--dry-run]
+ *   node /app/fix_pangolin.cjs [--dry-run] [--force]
+ *
+ * --force is required to apply fixes 2-4 (enableProxy, enabled, targets.method)
+ * when they'd touch existing rows — those states can't be told apart from a
+ * deliberate admin choice, so by default this script only reports what it found.
  *
  * Fixes applied (in order):
  *   1. isShareableSite = 0  — CRITICAL: prevents UI redirect loop between
@@ -34,6 +38,14 @@ if (!fs.existsSync(DB_PATH)) {
 
 const dryRun = process.argv.includes("--dry-run");
 if (dryRun) process.stdout.write("DRY RUN — no changes will be made\n\n");
+
+// Fixes 2-4 below (enableProxy, enabled, targets.method) can't distinguish
+// "still broken from the setup-time default bug" from "an admin deliberately
+// disabled this resource / configured a genuine HTTPS backend" — there's no
+// audit trail column to tell the two apart. Report findings by default and
+// only apply the blanket override when --force is passed, so this script
+// can't silently revert a deliberate admin choice.
+const force = process.argv.includes("--force");
 
 const db = new Database(DB_PATH);
 const tables = db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all().map(r => r.name);
@@ -74,24 +86,53 @@ if (resCols.includes("isShareableSite")) {
 
 // ── Fix 2: enableProxy → 1 ───────────────────────────────────────────────────
 if (resCols.includes("enableProxy")) {
-  run("Enable proxy on all resources",
-      "UPDATE resources SET enableProxy = 1 WHERE enableProxy = 0 OR enableProxy IS NULL");
+  const n = db.prepare("SELECT COUNT(*) AS n FROM resources WHERE enableProxy = 0 OR enableProxy IS NULL").get().n;
+  if (n > 0 && !force) {
+    process.stdout.write(`Found ${n} resource(s) with enableProxy off — NOT changing without --force ` +
+      `(this may be a deliberately paused resource, not the setup bug)\n`);
+  } else if (n > 0) {
+    run("Enable proxy on all resources",
+        "UPDATE resources SET enableProxy = 1 WHERE enableProxy = 0 OR enableProxy IS NULL");
+  } else {
+    process.stdout.write("enableProxy: OK (already on for all resources)\n");
+  }
 }
 
 // ── Fix 3: enabled → 1 (resources + targets) ─────────────────────────────────
-run("Enable all disabled resources",
-    "UPDATE resources SET enabled = 1 WHERE enabled = 0 OR enabled IS NULL");
+{
+  const n = db.prepare("SELECT COUNT(*) AS n FROM resources WHERE enabled = 0 OR enabled IS NULL").get().n;
+  if (n > 0 && !force) {
+    process.stdout.write(`Found ${n} disabled resource(s) — NOT re-enabling without --force ` +
+      `(this may be a deliberately paused resource, not the setup bug)\n`);
+  } else if (n > 0) {
+    run("Enable all disabled resources",
+        "UPDATE resources SET enabled = 1 WHERE enabled = 0 OR enabled IS NULL");
+  } else {
+    process.stdout.write("resources.enabled: OK (all enabled)\n");
+  }
+}
 
 if (tables.includes("targets")) {
-  run("Enable all disabled targets",
-      "UPDATE targets SET enabled = 1 WHERE enabled = 0 OR enabled IS NULL");
+  const n = db.prepare("SELECT COUNT(*) AS n FROM targets WHERE enabled = 0 OR enabled IS NULL").get().n;
+  if (n > 0 && !force) {
+    process.stdout.write(`Found ${n} disabled target(s) — NOT re-enabling without --force ` +
+      `(this may be a deliberately paused target, not the setup bug)\n`);
+  } else if (n > 0) {
+    run("Enable all disabled targets",
+        "UPDATE targets SET enabled = 1 WHERE enabled = 0 OR enabled IS NULL");
+  } else {
+    process.stdout.write("targets.enabled: OK (all enabled)\n");
+  }
 }
 
 // ── Fix 4: targets.method → http ─────────────────────────────────────────────
 if (tables.includes("targets")) {
   const n = db.prepare("SELECT COUNT(*) AS n FROM targets WHERE method = 'https'").get().n;
-  if (n > 0) {
-    process.stdout.write(`Found ${n} target(s) with method=https — causes TLS handshake failure\n`);
+  if (n > 0 && !force) {
+    process.stdout.write(`Found ${n} target(s) with method=https — NOT changing without --force ` +
+      `(this causes TLS handshake failures against a plain-HTTP backend, but a genuine ` +
+      `HTTPS backend is a legitimate configuration — verify before forcing)\n`);
+  } else if (n > 0) {
     run("Set targets.method = 'http'",
         "UPDATE targets SET method = 'http' WHERE method = 'https'");
   } else {
@@ -159,14 +200,19 @@ if (tables.includes("domains")) {
       if (unlinked > 0 && !dryRun) {
         const domainIdCol = domainCols.includes("baseDomain") ? "baseDomain" : "domain";
         for (const d of db.prepare("SELECT * FROM domains").all()) {
-          const domainVal = d[domainIdCol] || d.domainId;
-          if (!domainVal) continue;
-          const upd = db.prepare(
-            "UPDATE resources SET domainId = ? WHERE fullDomain LIKE ? AND domainId IS NULL"
-          ).run(d.domainId, `%.${domainVal}`);
-          if (upd.changes > 0) {
-            process.stdout.write(`  Linked ${upd.changes} resource(s) to domain ${domainVal}\n`);
-            fixed += upd.changes;
+          try {
+            const domainVal = d[domainIdCol] || d.domainId;
+            const linkId = d.domainId ?? domainVal;
+            if (!domainVal || linkId === undefined) continue;
+            const upd = db.prepare(
+              "UPDATE resources SET domainId = ? WHERE fullDomain LIKE ? AND domainId IS NULL"
+            ).run(linkId, `%.${domainVal}`);
+            if (upd.changes > 0) {
+              process.stdout.write(`  Linked ${upd.changes} resource(s) to domain ${domainVal}\n`);
+              fixed += upd.changes;
+            }
+          } catch (e) {
+            process.stdout.write(`  WARNING: Could not link domain record: ${e.message}\n`);
           }
         }
       }

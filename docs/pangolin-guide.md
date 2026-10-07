@@ -157,6 +157,37 @@ docker exec crowdsec cscli hub update
 docker exec crowdsec cscli collections install crowdsecurity/traefik
 ```
 
+## Pangolin/Newt version notes
+
+portless deploys Pangolin and Newt on the `ee-latest`/`latest` mutable tags (see the
+security note in the main README about pinning these to a SHA digest for production),
+so installs always pick up the newest release. As of this writing, upstream is at
+Pangolin **1.20.0** and Newt **1.14.0** — a few changes since earlier 1.15.x/1.9.x
+releases are worth knowing about if you're troubleshooting an existing install or
+managing resources by hand in the dashboard:
+
+- **Site provisioning keys (Pangolin 1.17+)** — sites can now be created from a
+  provisioning key without pre-generating a site ID/Newt secret, with a "pending
+  sites" approval step. `templates/pangolin/setup_pangolin.cjs` still creates sites
+  via direct SQLite inserts (the approach documented Pangolin's own Integration API
+  didn't support at the time this was written) — that still works, but if you're
+  scripting your own site creation going forward, the provisioning-key flow is the
+  officially supported path and worth checking against docs.pangolin.net.
+- **TLS cert handling changed (Pangolin 1.18+)** — Enterprise Edition now reads
+  certificates directly from Traefik's `acme.json` (default path
+  `config/letsencrypt/acme.json`) instead of managing its own. If you're running an
+  older Pangolin install and upgrade past 1.18, confirm your `acme.json` path is
+  mounted into the Pangolin container as documented at
+  docs.pangolin.net/self-host/advanced/private-config-file#acme-configuration —
+  otherwise dashboard/API TLS can break on upgrade.
+- **SSH private-resource mode (Pangolin 1.19+)** — a new "SSH resource" type was
+  added, requiring Newt **1.13.0+**. If you (or anyone with dashboard access)
+  previously exposed SSH via a "host resource" with the SSH access tab, that keeps
+  working as-is but should be migrated to the new SSH resource type to keep managing
+  its settings — see the 1.19 release notes for the exact migration steps. portless
+  itself doesn't create SSH resources (`add_resource.cjs` only creates HTTP/TCP web
+  resources), so this only matters if you've added SSH access manually.
+
 ## Troubleshooting
 
 ### Service returns 502 Bad Gateway

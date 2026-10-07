@@ -48,9 +48,7 @@ entry=white,black
 label=white,black
 '
 
-# Dimensions helpers
-_W() { echo "${COLUMNS:-80}"; }       # terminal width
-_H() { echo "${LINES:-24}"; }         # terminal height
+# Dimensions
 BOX_H=22
 BOX_W=76
 
@@ -171,8 +169,17 @@ _is_setup_done() {
 
 _state_get() {
   local sf
-  sf=$(_find_state_file 2>/dev/null) || echo ""
+  sf=$(_find_state_file 2>/dev/null) || sf=""
   [[ -n "$sf" ]] && jq -r "${1} // empty" "$sf" 2>/dev/null || true
+}
+
+# _jq_arg <value> — safely-quoted JSON string literal for splicing into a
+# hand-built jq filter (gui.sh doesn't source lib/state.sh, which has its own
+# copy of this same helper for the same reason: raw \"$var\" interpolation
+# lets a value containing a '"' escape its string literal and inject
+# arbitrary jq filter syntax).
+_jq_arg() {
+  jq -n --arg v "$1" '$v'
 }
 
 _list_installed_apps() {
@@ -294,7 +301,7 @@ _wizard_page5_apps() {
   _checklist "Setup (5/6) — Apps to Install" \
 "Select apps to install. Space to toggle, Enter when done.
 (You can add/remove apps later with: ./manage.sh add/remove <app>)" \
-    "${items[@]}" || { INSTALL_APPS=""; return 0; }
+    "${items[@]}" || return 1
 
   # whiptail returns quoted items — strip quotes and join with commas
   INSTALL_APPS=$(echo "$TUI_RESULT" | tr -d '"' | tr ' ' ',')
@@ -488,7 +495,7 @@ Add apps first with: Apps → Add App, then they will appear here."
   while IFS= read -r app; do
     [[ -z "$app" ]] && continue
     local current_sso
-    current_sso=$(_state_get ".apps[\"$app\"].pangolin_sso // \"false\"")
+    current_sso=$(_state_get ".apps[$(_jq_arg "$app")].pangolin_sso // \"false\"")
     local state="off"
     [[ "$current_sso" == "true" ]] && state="on"
     items+=("$app" "Require login for $app" "$state")
@@ -514,7 +521,7 @@ Space to toggle, Enter when done:" \
   while IFS= read -r app; do
     [[ -z "$app" ]] && continue
     local current_sso
-    current_sso=$(_state_get ".apps[\"$app\"].pangolin_sso // \"false\"")
+    current_sso=$(_state_get ".apps[$(_jq_arg "$app")].pangolin_sso // \"false\"")
 
     local want_sso="false"
     for sel in $selected; do
@@ -676,8 +683,23 @@ _main() {
   Resume the existing install? (recommended)
 
   Choose No to start a fresh install." "yes"; then
-        _run "Resuming install" bash "${SCRIPT_DIR}/install.sh"
-        return
+        # Not routed through _run — _run's "$@" || true unconditionally
+        # discards the wrapped command's exit code, so a failed resume would
+        # be reported as success to anything checking gui.sh's exit status
+        # (e.g. `./gui.sh && echo ok`). Call install.sh directly so its exit
+        # code propagates, matching the fresh-install path (_run_first_install).
+        clear
+        echo "╔══════════════════════════════════════════════════════════════╗"
+        printf  "║  %-60s  ║\n" "Resuming install"
+        echo "╚══════════════════════════════════════════════════════════════╝"
+        echo ""
+        bash "${SCRIPT_DIR}/install.sh"
+        local resume_status=$?
+        echo ""
+        echo "────────────────────────────────────────────"
+        echo "  Press Enter to continue..."
+        read -r
+        return $resume_status
       fi
     fi
     _welcome && _wizard

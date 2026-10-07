@@ -2,7 +2,7 @@
 
 An interactive setup wizard and management CLI for a self-hosted media stack. No port forwarding, no exposed home IP, no router changes required.
 
-[![Version](https://img.shields.io/badge/version-0.8.11-blue.svg)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-0.8.13-blue.svg)](CHANGELOG.md)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![Buy Me a Coffee](https://img.shields.io/badge/Buy%20Me%20a%20Coffee-support-yellow?logo=buy-me-a-coffee)](https://buymeacoffee.com/techbutton)
 

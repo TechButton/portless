@@ -25,6 +25,27 @@ _CF_ZONE_ID=""     # set by cf_get_zone_id
 cf_init() {
   _CF_TOKEN="$1"
   [[ -n "$_CF_TOKEN" ]] || die "Cloudflare API token is required"
+
+  # Verify the token is valid/active before the wizard proceeds through
+  # account lookup, zone lookup, tunnel creation, and DNS record creation —
+  # otherwise a bad token surfaces as a failure deep into the flow, after
+  # Cloudflare-side resources (tunnel, secret) may already have been created,
+  # leaving them orphaned with nothing in local state pointing back at them.
+  # Note: this confirms the token is valid and active, not that it has every
+  # specific permission the wizard needs — Cloudflare's API doesn't expose a
+  # simple way to introspect a token's exact scopes, only whether it verifies.
+  log_sub "Verifying Cloudflare API token..."
+  local resp status
+  resp=$(curl -s -X GET "${CF_API}/user/tokens/verify" \
+    -H "Authorization: Bearer ${_CF_TOKEN}" \
+    -H "Content-Type: application/json")
+  status=$(echo "$resp" | jq -r '.success // "false"' 2>/dev/null)
+  if [[ "$status" != "true" ]]; then
+    local err
+    err=$(echo "$resp" | jq -r '.errors[]?.message // "token verification failed"' 2>/dev/null)
+    die "Cloudflare API token is invalid or inactive: $err"
+  fi
+  log_ok "Cloudflare API token verified"
 }
 
 # _cf_api <method> <endpoint> [body]
@@ -279,7 +300,9 @@ cf_delete_tunnel_dns() {
   record_id=$(echo "$existing" | jq -r '.result[0].id // empty')
   [[ -n "$record_id" ]] || { log_warn "No wildcard CNAME found for *.${domain}"; return 0; }
 
-  _cf_api DELETE "/zones/${_CF_ZONE_ID}/dns_records/${record_id}" > /dev/null
+  local resp
+  resp=$(_cf_api DELETE "/zones/${_CF_ZONE_ID}/dns_records/${record_id}")
+  _cf_check "$resp" "delete wildcard CNAME"
   log_ok "DNS record removed: *.${domain}"
 }
 
@@ -418,12 +441,12 @@ cf_wizard_fresh() {
   # Save to state
   state_set "
     .tunnel.method = \"cloudflare\" |
-    .tunnel.cloudflare.account_id = \"${_CF_ACCOUNT_ID}\" |
-    .tunnel.cloudflare.zone_id = \"${_CF_ZONE_ID}\" |
-    .tunnel.cloudflare.tunnel_id = \"${CF_TUNNEL_ID}\" |
-    .tunnel.cloudflare.tunnel_name = \"${tunnel_name}\" |
-    .tunnel.cloudflare.tunnel_token = \"${CF_TUNNEL_TOKEN}\" |
-    .cloudflare_api_token = \"${cf_token}\"
+    .tunnel.cloudflare.account_id = $(_jq_arg "${_CF_ACCOUNT_ID}") |
+    .tunnel.cloudflare.zone_id = $(_jq_arg "${_CF_ZONE_ID}") |
+    .tunnel.cloudflare.tunnel_id = $(_jq_arg "${CF_TUNNEL_ID}") |
+    .tunnel.cloudflare.tunnel_name = $(_jq_arg "${tunnel_name}") |
+    .tunnel.cloudflare.tunnel_token = $(_jq_arg "${CF_TUNNEL_TOKEN}") |
+    .cloudflare_api_token = $(_jq_arg "${cf_token}")
   "
 
   log_ok "Cloudflare Tunnel ready"
@@ -458,11 +481,11 @@ cf_wizard_existing() {
 
   state_set "
     .tunnel.method = \"cloudflare\" |
-    .tunnel.cloudflare.account_id = \"${_CF_ACCOUNT_ID}\" |
-    .tunnel.cloudflare.zone_id = \"${_CF_ZONE_ID}\" |
-    .tunnel.cloudflare.tunnel_id = \"${CF_TUNNEL_ID}\" |
-    .tunnel.cloudflare.tunnel_token = \"${CF_TUNNEL_TOKEN}\" |
-    .cloudflare_api_token = \"${cf_token}\"
+    .tunnel.cloudflare.account_id = $(_jq_arg "${_CF_ACCOUNT_ID}") |
+    .tunnel.cloudflare.zone_id = $(_jq_arg "${_CF_ZONE_ID}") |
+    .tunnel.cloudflare.tunnel_id = $(_jq_arg "${CF_TUNNEL_ID}") |
+    .tunnel.cloudflare.tunnel_token = $(_jq_arg "${CF_TUNNEL_TOKEN}") |
+    .cloudflare_api_token = $(_jq_arg "${cf_token}")
   "
 }
 
@@ -533,8 +556,14 @@ cf_enable_proxy_on_pangolin() {
       continue
     fi
 
-    _cf_api PATCH "/zones/${_CF_ZONE_ID}/dns_records/${record_id}" \
-      '{"proxied": true}' > /dev/null && ((count++))
+    local patch_resp patch_success
+    patch_resp=$(_cf_api PATCH "/zones/${_CF_ZONE_ID}/dns_records/${record_id}" '{"proxied": true}')
+    patch_success=$(echo "$patch_resp" | jq -r '.success // "false"')
+    if [[ "$patch_success" == "true" ]]; then
+      ((count++))
+    else
+      log_warn "Could not enable proxy on ${record_name}: $(echo "$patch_resp" | jq -r '.errors[]?.message // "unknown error"')"
+    fi
   done < <(echo "$resp" | jq -r '.result[].id')
 
   if (( count > 0 )); then

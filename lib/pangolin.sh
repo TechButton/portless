@@ -218,6 +218,11 @@ pangolin_install_vps() {
   local tmp_config;  tmp_config=$(mktemp /tmp/pangolin-config.XXXXXX.yml)
   local tmp_traefik; tmp_traefik=$(mktemp /tmp/pangolin-traefik.XXXXXX.yml)
   local tmp_dynamic; tmp_dynamic=$(mktemp /tmp/pangolin-dynamic.XXXXXX.yml)
+  # tmp_config holds the Pangolin secret in plaintext — clean up on any exit
+  # path, not just the happy path. `die` calls `exit`, which a RETURN trap
+  # would not catch, so this needs an EXIT trap; cleared once the normal
+  # cleanup below runs so it doesn't linger for the rest of the process.
+  trap 'rm -f "$tmp_compose" "$tmp_config" "$tmp_traefik" "$tmp_dynamic"' EXIT
 
   render_template "$PANGOLIN_COMPOSE_TMPL" "$tmp_compose" \
     "PANGOLIN_DOMAIN=${pangolin_domain}"
@@ -257,6 +262,7 @@ pangolin_install_vps() {
     >> ${LOG_FILE:-/tmp/portless-install.log} 2>&1
 
   rm -f "$tmp_compose" "$tmp_config" "$tmp_traefik" "$tmp_dynamic"
+  trap - EXIT
 
   # Start the stack — use sudo for docker in case the user's group membership hasn't refreshed
   log_sub "Starting Pangolin stack (docker compose up -d)..."
@@ -270,17 +276,44 @@ pangolin_install_vps() {
 
   # Use a SSH ControlMaster socket so all polls share one connection.
   # If the socket drops we detect it and re-open before the next poll.
-  local ctrl_sock elapsed ready ping_result
-  ctrl_sock=$(mktemp -u "/tmp/portless-ctrl-XXXXXX")
+  #
+  # The socket lives inside a mktemp -d directory rather than a bare
+  # `mktemp -u` path — `-u` only returns a name without creating anything,
+  # leaving a window where another local user could pre-create/symlink that
+  # exact path before the ControlMaster binds to it. `mktemp -d` atomically
+  # creates a mode-700 directory that only this process can write into.
+  local ctrl_dir ctrl_sock elapsed ready ping_result
+  ctrl_dir=$(mktemp -d /tmp/portless-ctrl.XXXXXX)
+  ctrl_sock="${ctrl_dir}/sock"
   elapsed=0
   ready=false
+
+  # All connections over this socket must go through the same
+  # sshpass-or-not logic as _pang_ssh — without it, password-auth users hang
+  # indefinitely on an invisible password prompt (stdout/stderr are
+  # redirected to /dev/null) since there's no other way to supply the
+  # password non-interactively.
+  # shellcheck disable=SC2086
+  _pang_ctrl_ssh() {
+    if [[ "$_PANG_SSH_AUTH" == "password" ]]; then
+      SSHPASS="$_PANG_SSH_PASS" sshpass -e ssh -S "$ctrl_sock" "$@"
+    else
+      ssh -S "$ctrl_sock" "$@"
+    fi
+  }
 
   # Open the persistent master connection
   # shellcheck disable=SC2086
   _pang_ctrl_open() {
-    ssh $_PANG_SSH_BASE_OPTS \
-        -o ControlMaster=yes -o ControlPath="$ctrl_sock" -o ControlPersist=150s \
-        "${_PANG_SSH_USER}@${_PANG_VPS_HOST}" "true" &>/dev/null || true
+    if [[ "$_PANG_SSH_AUTH" == "password" ]]; then
+      SSHPASS="$_PANG_SSH_PASS" sshpass -e ssh $_PANG_SSH_BASE_OPTS \
+          -o ControlMaster=yes -o ControlPath="$ctrl_sock" -o ControlPersist=150s \
+          "${_PANG_SSH_USER}@${_PANG_VPS_HOST}" "true" &>/dev/null || true
+    else
+      ssh $_PANG_SSH_BASE_OPTS \
+          -o ControlMaster=yes -o ControlPath="$ctrl_sock" -o ControlPersist=150s \
+          "${_PANG_SSH_USER}@${_PANG_VPS_HOST}" "true" &>/dev/null || true
+    fi
   }
   _pang_ctrl_open
 
@@ -288,13 +321,13 @@ pangolin_install_vps() {
     printf "  [%3ds] checking Pangolin API...\r" "$elapsed" >&2
 
     # Re-open master if it went away (VPS reboot, network blip, etc.)
-    if ! ssh -O check -S "$ctrl_sock" "${_PANG_SSH_USER}@${_PANG_VPS_HOST}" &>/dev/null; then
+    if ! _pang_ctrl_ssh -O check "${_PANG_SSH_USER}@${_PANG_VPS_HOST}" &>/dev/null; then
       printf "  [%3ds] SSH disconnected — reconnecting...\r" "$elapsed" >&2
       _pang_ctrl_open
     fi
 
     # Poll the API through the multiplexed socket
-    ping_result=$(ssh -S "$ctrl_sock" \
+    ping_result=$(_pang_ctrl_ssh \
         "${_PANG_SSH_USER}@${_PANG_VPS_HOST}" \
         "curl -sf --max-time 5 http://localhost:3001/api/v1/ 2>/dev/null || echo FAIL") || true
 
@@ -307,7 +340,7 @@ pangolin_install_vps() {
     if (( elapsed > 0 && elapsed % 30 == 0 )); then
       printf "\r\033[K" >&2
       log_sub "Still waiting (${elapsed}s) — container status:"
-      ssh -S "$ctrl_sock" "${_PANG_SSH_USER}@${_PANG_VPS_HOST}" \
+      _pang_ctrl_ssh "${_PANG_SSH_USER}@${_PANG_VPS_HOST}" \
           "cd /opt/pangolin && sudo docker compose ps 2>/dev/null" \
           2>/dev/null | while IFS= read -r line; do
             echo -e "  ${DIM}${line}${RESET}"
@@ -319,8 +352,8 @@ pangolin_install_vps() {
   done
 
   # Tear down the control socket cleanly
-  ssh -O exit -S "$ctrl_sock" "${_PANG_SSH_USER}@${_PANG_VPS_HOST}" &>/dev/null || true
-  rm -f "$ctrl_sock"
+  _pang_ctrl_ssh -O exit "${_PANG_SSH_USER}@${_PANG_VPS_HOST}" &>/dev/null || true
+  rm -rf "$ctrl_dir"
   printf "\r\033[K" >&2
 
   if [[ "$ready" == "true" ]]; then
@@ -462,13 +495,20 @@ pangolin_setup_admin_and_site() {
     || die "Could not upload Pangolin setup script to VPS"
 
   # Copy into /app inside the container (not /tmp) so Node can resolve
-  # require('better-sqlite3') and import('oslo/password') from /app/node_modules
+  # require('better-sqlite3') and import('oslo/password') from /app/node_modules.
+  # The VPS-host-side /tmp copies (containing admin_password/newt_secret in
+  # plaintext) are cleaned up unconditionally below — previously the `rm -f`
+  # was chained with `&&` after both `docker cp` calls, so a failure in
+  # either one (e.g. the container not running yet) skipped cleanup entirely
+  # and left the secrets sitting in the VPS's /tmp indefinitely.
+  local copy_status=0
   _pang_ssh \
     "sudo docker cp /tmp/pangolin-cfg.json pangolin:/tmp/pangolin-cfg.json && \
-     sudo docker cp /tmp/pangolin-setup.cjs pangolin:/app/pangolin-setup.cjs && \
-     rm -f /tmp/pangolin-cfg.json /tmp/pangolin-setup.cjs" \
-    >> "${LOG_FILE:-/tmp/portless-install.log}" 2>&1 \
-    || die "Could not copy setup files into Pangolin container"
+     sudo docker cp /tmp/pangolin-setup.cjs pangolin:/app/pangolin-setup.cjs" \
+    >> "${LOG_FILE:-/tmp/portless-install.log}" 2>&1 || copy_status=$?
+  _pang_ssh "rm -f /tmp/pangolin-cfg.json /tmp/pangolin-setup.cjs" \
+    >> "${LOG_FILE:-/tmp/portless-install.log}" 2>&1 || true
+  (( copy_status == 0 )) || die "Could not copy setup files into Pangolin container"
 
   local api_result
   api_result=$(_pang_ssh \
@@ -501,6 +541,8 @@ pangolin_setup_admin_and_site() {
     NEWT_ID=$(echo "$result_line"          | grep -o 'newt_id=[^ ]*'   | cut -d= -f2)
     # newtSecret is not echoed by the setup script — use the locally held value directly
     NEWT_SECRET="$newt_secret"
+    [[ -z "$PANGOLIN_SITE_ID" || "$PANGOLIN_SITE_ID" =~ ^[0-9]+$ ]] \
+      || die "Pangolin setup script returned a non-numeric site_id: $PANGOLIN_SITE_ID"
     log_ok "Pangolin configured: org=${PANGOLIN_ORG_ID} site=${PANGOLIN_SITE_ID} role=${PANGOLIN_ROLE_ID:-?}"
 
     # Run the repair script immediately after setup to ensure all access tables are correct
@@ -567,6 +609,9 @@ _pang_prompt_manual_credentials() {
     prompt_input "Pangolin site ID (integer)" ""
     PANGOLIN_SITE_ID="$REPLY"
   fi
+
+  [[ "$PANGOLIN_SITE_ID" =~ ^[0-9]+$ ]] \
+    || die "Invalid site ID — must be a plain integer: $PANGOLIN_SITE_ID"
 
   prompt_input "Newt client ID" ""
   NEWT_ID="$REPLY"
@@ -992,6 +1037,7 @@ USERADD_SCRIPT
   ans_prompt_input "PANGOLIN_ACME_EMAIL" "Email for Let's Encrypt TLS certificates" ""
   local acme_email="$REPLY"
   [[ -n "$acme_email" ]] || die "ACME email is required for TLS certificates"
+  validate_email "$acme_email" || die "Invalid ACME email address: $acme_email"
 
   # ── Auto-create Cloudflare DNS A records ────────────────────────────────────
   # pangolin.<domain>  → proxied (Cloudflare provides TLS for dashboard/API)
@@ -1025,6 +1071,7 @@ USERADD_SCRIPT
   log_info "These credentials will be used to log into the Pangolin dashboard."
   ans_prompt_input "PANGOLIN_ADMIN_EMAIL" "Pangolin admin email" "$acme_email"
   local admin_email="$REPLY"
+  validate_email "$admin_email" || die "Invalid admin email address: $admin_email"
   ans_prompt_secret "PANGOLIN_ADMIN_PASSWORD" "Pangolin admin password (min 8 chars)"
   local admin_password="$REPLY"
   [[ ${#admin_password} -ge 8 ]] || die "Password must be at least 8 characters"
@@ -1063,26 +1110,30 @@ USERADD_SCRIPT
   fi
 
   # ── Save everything to state ────────────────────────────────────────────────
+  # Never write the plaintext SSH password to state in the first place — a
+  # separate write-then-blank sequence leaves a real window (crash, jq
+  # failure, disk full) where the password sits in .portless-state.json.
+  local _stored_ssh_key=""
+  [[ "$ssh_auth" == "password" ]] || _stored_ssh_key="$key_or_pass"
+
   state_set "
     .tunnel.method = \"pangolin\" |
     .tunnel.pangolin.enabled = true |
-    .tunnel.pangolin.vps_host = \"${vps_ip}\" |
-    .tunnel.pangolin.domain = \"${pangolin_domain}\" |
-    .tunnel.pangolin.org_id = \"${PANGOLIN_ORG_ID:-}\" |
-    .tunnel.pangolin.site_id = \"${PANGOLIN_SITE_ID:-0}\" |
-    .tunnel.pangolin.role_id = \"${PANGOLIN_ROLE_ID:-}\" |
-    .tunnel.pangolin.newt_id = \"${NEWT_ID:-}\" |
-    .tunnel.pangolin.newt_secret = \"${NEWT_SECRET:-}\" |
-    .tunnel.pangolin.ssh_user = \"${ssh_user}\" |
-    .tunnel.pangolin.ssh_auth = \"${ssh_auth}\" |
-    .tunnel.pangolin.ssh_key = \"${key_or_pass}\" |
-    .tunnel.pangolin.admin_email = \"${admin_email}\"
+    .tunnel.pangolin.vps_host = $(_jq_arg "${vps_ip}") |
+    .tunnel.pangolin.domain = $(_jq_arg "${pangolin_domain}") |
+    .tunnel.pangolin.org_id = $(_jq_arg "${PANGOLIN_ORG_ID:-}") |
+    .tunnel.pangolin.site_id = $(_jq_arg "${PANGOLIN_SITE_ID:-0}") |
+    .tunnel.pangolin.role_id = $(_jq_arg "${PANGOLIN_ROLE_ID:-}") |
+    .tunnel.pangolin.newt_id = $(_jq_arg "${NEWT_ID:-}") |
+    .tunnel.pangolin.newt_secret = $(_jq_arg "${NEWT_SECRET:-}") |
+    .tunnel.pangolin.ssh_user = $(_jq_arg "${ssh_user}") |
+    .tunnel.pangolin.ssh_auth = $(_jq_arg "${ssh_auth}") |
+    .tunnel.pangolin.ssh_key = $(_jq_arg "${_stored_ssh_key}") |
+    .tunnel.pangolin.ssh_pass = \"\" |
+    .tunnel.pangolin.admin_email = $(_jq_arg "${admin_email}")
   "
 
-  # If connecting via password, don't store the password in plaintext
   if [[ "$ssh_auth" == "password" ]]; then
-    state_set ".tunnel.pangolin.ssh_key = \"\""
-    state_set ".tunnel.pangolin.ssh_pass = \"\""
     log_warn "Note: SSH password not saved to state. Set up SSH key access for future management."
   fi
 
@@ -1558,7 +1609,7 @@ pangolin_set_app_auth() {
   pangolin_set_resource_auth "$resource_id" "$sso_val" || return 1
 
   # Persist to state
-  state_set ".apps[\"$app\"].pangolin_sso = $([ "$sso_val" = "1" ] && echo "true" || echo "false")"
+  state_set ".apps[$(_jq_arg "$app")].pangolin_sso = $([ "$sso_val" = "1" ] && echo "true" || echo "false")"
 }
 
 #

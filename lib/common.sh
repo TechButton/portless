@@ -247,6 +247,18 @@ validate_port() {
   [[ "$port" =~ ^[0-9]+$ ]] && (( port >= 1 && port <= 65535 ))
 }
 
+# validate_email <email>
+# Also rejects '{' and '}' even though they're technically legal in the local
+# part of an email address — render_template()'s single-pass substitution
+# means a value containing another key's {PLACEHOLDER} syntax gets re-substituted,
+# which is exploitable when an email field is rendered into the same template
+# as a secret (e.g. Pangolin's ACME_EMAIL + SECRET in config.yml.tmpl).
+validate_email() {
+  local email="$1"
+  [[ "$email" != *"{"* && "$email" != *"}"* ]] \
+    && [[ "$email" =~ ^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$ ]]
+}
+
 # ─── System detection ────────────────────────────────────────────────────────────
 
 detect_os() {

@@ -57,8 +57,8 @@ EOF
   # Persist to state
   state_set "
     .tunnel.method = \"tailscale\" |
-    .tunnel.tailscale.auth_key = \"${ts_auth_key}\" |
-    .tunnel.tailscale.hostname = \"${ts_hostname}\" |
+    .tunnel.tailscale.auth_key = $(_jq_arg "${ts_auth_key}") |
+    .tunnel.tailscale.hostname = $(_jq_arg "${ts_hostname}") |
     .tunnel.tailscale.subnet_router = ${subnet_router}
   "
 
@@ -81,6 +81,11 @@ tailscale_setup_compose() {
   local ts_extra_args=""
   if [[ "$subnet_router" == "true" ]]; then
     ts_extra_args="--advertise-routes=192.168.90.0/24,192.168.91.0/24 --accept-routes"
+  fi
+
+  if grep -q "container_name: tailscale" "$compose_file" 2>/dev/null; then
+    log_sub "tailscale already in compose — .env updated"
+    return 0
   fi
 
   cat >> "$compose_file" <<EOF

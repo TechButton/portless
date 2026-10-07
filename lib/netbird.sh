@@ -126,7 +126,7 @@ EOF
     .tunnel.method = \"netbird\" |
     .tunnel.netbird.self_hosted = false |
     .tunnel.netbird.management_url = \"https://api.wire.netbird.io\" |
-    .tunnel.netbird.setup_key = \"${setup_key}\"
+    .tunnel.netbird.setup_key = $(_jq_arg "${setup_key}")
   "
 
   log_ok "Netbird Cloud configured"
@@ -184,17 +184,18 @@ EOF
     ssh_auth="password"
   fi
 
+  # Never persist the plaintext SSH password to state.
   state_set "
     .tunnel.method = \"netbird\" |
     .tunnel.netbird.self_hosted = true |
-    .tunnel.netbird.vps_host = \"${vps_host}\" |
-    .tunnel.netbird.domain = \"${nb_domain}\" |
-    .tunnel.netbird.management_url = \"https://${nb_domain}\" |
-    .tunnel.netbird.admin_email = \"${admin_email}\" |
-    .tunnel.netbird.ssh_user = \"${ssh_user}\" |
-    .tunnel.netbird.ssh_auth = \"${ssh_auth}\" |
-    .tunnel.netbird.ssh_key = \"${ssh_key}\" |
-    .tunnel.netbird.ssh_pass = \"${ssh_pass}\"
+    .tunnel.netbird.vps_host = $(_jq_arg "${vps_host}") |
+    .tunnel.netbird.domain = $(_jq_arg "${nb_domain}") |
+    .tunnel.netbird.management_url = $(_jq_arg "https://${nb_domain}") |
+    .tunnel.netbird.admin_email = $(_jq_arg "${admin_email}") |
+    .tunnel.netbird.ssh_user = $(_jq_arg "${ssh_user}") |
+    .tunnel.netbird.ssh_auth = $(_jq_arg "${ssh_auth}") |
+    .tunnel.netbird.ssh_key = $(_jq_arg "${ssh_key}") |
+    .tunnel.netbird.ssh_pass = \"\"
   "
 
   NB_VPS_HOST="$vps_host"
@@ -210,9 +211,7 @@ EOF
   netbird_install_vps "$vps_host" "$nb_domain" "$admin_email"
   netbird_get_setup_key "$nb_domain"
 
-  # Don't persist SSH password in state
   if [[ "$ssh_auth" == "password" ]]; then
-    state_set ".tunnel.netbird.ssh_pass = \"\""
     log_warn "SSH password not saved to state. Set up SSH key access for future management."
   fi
 }
@@ -317,7 +316,7 @@ netbird_get_setup_key() {
   local setup_key="$REPLY"
   [[ -n "$setup_key" ]] || die "Setup key is required"
 
-  state_set ".tunnel.netbird.setup_key = \"${setup_key}\""
+  state_set ".tunnel.netbird.setup_key = $(_jq_arg "${setup_key}")"
   log_ok "Netbird setup key saved"
 }
 
@@ -334,6 +333,11 @@ netbird_setup_compose() {
 
   # Default to cloud if not set
   : "${mgmt_url:=https://api.wire.netbird.io}"
+
+  if grep -q "container_name: netbird" "$compose_file" 2>/dev/null; then
+    log_sub "netbird already in compose — .env updated"
+    return 0
+  fi
 
   cat >> "$compose_file" <<EOF
 

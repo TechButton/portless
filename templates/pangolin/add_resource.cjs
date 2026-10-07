@@ -114,26 +114,25 @@ try {
   const result = db.transaction(() => {
     // Insert resource (EE schema: no siteId/targetPort/targetHost/method in resources)
     // NOTE: 'sso' column defaults to 1 in Pangolin EE, so we must always set it explicitly.
+    // NOTE: 'isShareableSite' also defaults to 1 on some EE schema versions, which
+    // causes a UI redirect loop between /resources/proxy and /resources (the same
+    // bug fix_pangolin.cjs's Fix 1 repairs on existing rows) — set it explicitly
+    // to 0 here too so newly-created resources aren't born broken. Guarded by a
+    // column-existence check since older/newer schema variants may not have it.
     const ssoVal = ssoEnabled ? 1 : 0;
+    const cols = [
+      "resourceGuid", "orgId", "niceId", "name", "subdomain", "fullDomain", "domainId",
+      "ssl", "http", "protocol", "proxyPort", "tlsServerName", "enabled", "enableProxy", "sso"
+    ];
+    const vals = [resourceGuid, orgId, niceId, name, subdomainPart, fullDomain, domainId, 1, 1, "tcp", httpPort, fullDomain, 1, 1, ssoVal];
+    if (resCols.includes("isShareableSite")) {
+      cols.push("isShareableSite");
+      vals.push(0);
+    }
     const resResult = db.prepare(`
-      INSERT INTO resources (
-        resourceGuid,
-        orgId,
-        niceId,
-        name,
-        subdomain,
-        fullDomain,
-        domainId,
-        ssl,
-        http,
-        protocol,
-        proxyPort,
-        tlsServerName,
-        enabled,
-        enableProxy,
-        sso
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, 1, 1, 'tcp', ?, ?, 1, 1, ?)
-    `).run(resourceGuid, orgId, niceId, name, subdomainPart, fullDomain, domainId, httpPort, fullDomain, ssoVal);
+      INSERT INTO resources (${cols.join(", ")})
+      VALUES (${cols.map(() => "?").join(", ")})
+    `).run(...vals);
 
     const resourceId = resResult.lastInsertRowid;
 

@@ -443,14 +443,21 @@ EOF
 }
 
 #
-# tinyauth_write_compose_service <compose_file>
+# tinyauth_write_compose_service <compose_file> [access_mode]
 #
 # Appends TinyAuth SSO service block to the compose file.
 #
 tinyauth_write_compose_service() {
   local compose_file="$1"
+  local access_mode="${2:-$(state_get '.traefik.access_mode // "hybrid"')}"
   local domain
   domain=$(state_get '.domain')
+
+  # In hybrid mode, remote requests arrive on websecure-external — the login
+  # router needs both entrypoints or remote users get a 404 and can never
+  # reach TinyAuth to obtain a session cookie.
+  local tinyauth_entrypoints="websecure-internal"
+  [[ "$access_mode" == "hybrid" ]] && tinyauth_entrypoints="websecure-internal,websecure-external"
 
   log_sub "Adding TinyAuth SSO service..."
 
@@ -480,7 +487,7 @@ tinyauth_write_compose_service() {
       - tinyauth_secret
     labels:
       - "traefik.enable=true"
-      - "traefik.http.routers.tinyauth-rtr.entrypoints=websecure-internal"
+      - "traefik.http.routers.tinyauth-rtr.entrypoints=${tinyauth_entrypoints}"
       - "traefik.http.routers.tinyauth-rtr.rule=Host(\`auth.\${DOMAINNAME_1}\`)"
       - "traefik.http.routers.tinyauth-rtr.middlewares=chain-no-auth@file"
       - "traefik.http.routers.tinyauth-rtr.service=tinyauth-svc"
@@ -746,12 +753,18 @@ traefik_setup_basic_auth() {
 
   prompt_input "Basic Auth username" "admin"
   local ba_user="$REPLY"
+  # Reject a leading '-' (htpasswd would parse it as a flag instead of the
+  # username) and ':' (the htpasswd file format's own field separator).
+  [[ "$ba_user" != -* && "$ba_user" != *:* && -n "$ba_user" ]] \
+    || die "Invalid Basic Auth username (must not start with '-' or contain ':'): $ba_user"
 
   prompt_secret "Basic Auth password"
   local ba_pass="$REPLY"
 
+  # -C 12: htpasswd defaults to bcrypt cost 5 when -C is omitted, well below
+  # the OWASP-recommended minimum for hashing credentials in 2026.
   local hashed
-  hashed=$(htpasswd -nbB "$ba_user" "$ba_pass") \
+  hashed=$(htpasswd -nbB -C 12 "$ba_user" "$ba_pass") \
     || die "htpasswd failed — check apache2-utils is installed"
 
   ensure_dir "$secrets_dir"
@@ -789,13 +802,20 @@ tinyauth_setup_user() {
   ans_prompt_input "TINYAUTH_EMAIL" "TinyAuth admin email" ""
   local ta_email="$REPLY"
   [[ -n "$ta_email" ]] || die "Email is required"
+  # users_file is "email:hash" — an email containing ':' would corrupt the
+  # format. validate_email's charset already excludes it, but check
+  # explicitly too since that's the concrete failure mode here.
+  validate_email "$ta_email" && [[ "$ta_email" != *:* ]] \
+    || die "Invalid TinyAuth admin email: $ta_email"
 
   ans_prompt_secret "TINYAUTH_PASSWORD" "TinyAuth admin password (min 8 chars)"
   local ta_pass="$REPLY"
   [[ ${#ta_pass} -ge 8 ]] || die "Password must be at least 8 characters"
 
+  # -C 12: htpasswd defaults to bcrypt cost 5 when -C is omitted, well below
+  # the OWASP-recommended minimum for hashing credentials in 2026.
   local hashed_pass
-  hashed_pass=$(htpasswd -nbB "" "$ta_pass" | cut -d: -f2) \
+  hashed_pass=$(htpasswd -nbB -C 12 "" "$ta_pass" | cut -d: -f2) \
     || die "Password hashing failed"
 
   printf '%s:%s\n' "$ta_email" "$hashed_pass" > "${appdata_dir}/users_file"
@@ -875,16 +895,24 @@ EOF
   local hostname
   hostname=$(state_get '.hostname')
 
-  log_sub "Enabling staging CA in compose file..."
-  # Enable the staging CA server line (uncomment it)
-  sed -i 's|#.*--certificatesResolvers.dns-cloudflare.acme.caServer=https://acme-staging.*|      - --certificatesResolvers.dns-cloudflare.acme.caServer=https://acme-staging-v02.api.letsencrypt.org/directory|' \
-    "$compose_file" 2>/dev/null || true
-
-  # If not present, append staging flag to traefik command
+  # If not present, append staging flag to traefik command.
+  # (There used to also be a sed here to "uncomment" a staging CA line, but
+  # traefik_write_compose_service() never writes one — that line never
+  # matched anything, so it was a permanent no-op. Removed.)
   if ! grep -q "acme-staging" "$compose_file" 2>/dev/null; then
     log_sub "Adding staging CA flag to Traefik command..."
     sed -i '/certificatesResolvers.dns-cloudflare.acme.dnsChallenge.delayBeforeCheck/a\      - --certificatesResolvers.dns-cloudflare.acme.caServer=https://acme-staging-v02.api.letsencrypt.org/directory' \
-      "$compose_file" 2>/dev/null || true
+      "$compose_file" 2>/dev/null
+    # This insertion is the only mechanism that actually enables staging mode
+    # — if it silently failed (e.g. the anchor line it inserts after isn't
+    # present), continuing anyway means the 5-minute wait below is doomed
+    # from the start with a misleading "certificate not obtained" error
+    # instead of a clear "couldn't enable staging mode" one.
+    if ! grep -q "acme-staging" "$compose_file" 2>/dev/null; then
+      log_error "Could not enable the staging CA flag in ${compose_file} — the expected anchor line was not found."
+      log_warn "Skipping staging test — going straight to production. If cert fails, empty acme.json and restart Traefik."
+      return 1
+    fi
   fi
 
   log_sub "Clearing acme.json for fresh start..."
@@ -920,7 +948,9 @@ EOF
     log_sub "Switching to production certificates..."
 
     # Remove staging CA line
-    sed -i '/acme-staging-v02.api.letsencrypt.org/d' "$compose_file" 2>/dev/null || true
+    sed -i '/acme-staging-v02.api.letsencrypt.org/d' "$compose_file" 2>/dev/null
+    grep -q "acme-staging" "$compose_file" 2>/dev/null \
+      && log_warn "Could not remove the staging CA flag from ${compose_file} — Traefik will restart still pinned to Let's Encrypt staging (browser-untrusted certs). Remove the acme-staging line manually."
 
     # Clear staging cert so production one is fetched fresh
     > "$acme_json"
@@ -943,7 +973,9 @@ EOF
     log_warn "  docker logs traefik"
     log_warn "  cat ${docker_dir}/logs/${hostname}/traefik/traefik.log"
     # Remove staging CA so we don't stay on staging
-    sed -i '/acme-staging-v02.api.letsencrypt.org/d' "$compose_file" 2>/dev/null || true
+    sed -i '/acme-staging-v02.api.letsencrypt.org/d' "$compose_file" 2>/dev/null
+    grep -q "acme-staging" "$compose_file" 2>/dev/null \
+      && log_warn "Could not remove the staging CA flag from ${compose_file} — Traefik is still pinned to Let's Encrypt staging (browser-untrusted certs) until you remove the acme-staging line manually."
   fi
 }
 
@@ -1056,6 +1088,9 @@ traefik_gen_rule() {
   local subdomain="$2"
   local auth_type="${3:-tinyauth}"
   local host_port="$4"
+
+  [[ "$subdomain" =~ ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$ ]] \
+    || die "traefik_gen_rule: subdomain must be a valid DNS label: $subdomain"
 
   local domain server_ip hostname dockerdir access_mode
   domain=$(state_get '.domain')
