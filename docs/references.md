@@ -53,7 +53,7 @@ portless is built on the shoulders of some excellent open source projects. This 
 | [Bazarr](https://www.bazarr.media) | Subtitle manager for Radarr/Sonarr | GPL v3 | [GitHub](https://github.com/morpheus65535/bazarr) · [Docs](https://wiki.bazarr.media) |
 | [Prowlarr](https://wiki.servarr.com/prowlarr) | Indexer manager for the \*arr stack | GPL v3 | [GitHub](https://github.com/Prowlarr/Prowlarr) · [Docs](https://wiki.servarr.com/prowlarr) |
 | [Overseerr](https://overseerr.dev) | Media request management for Plex | MIT | [GitHub](https://github.com/sct/overseerr) · [Docs](https://docs.overseerr.dev) |
-| [Maintainerr](https://github.com/jorenn92/maintainerr) | Plex library cleanup rules | MIT | [GitHub](https://github.com/jorenn92/maintainerr) |
+| [Maintainerr](https://github.com/Maintainerr/Maintainerr) | Plex library cleanup rules | MIT | [GitHub](https://github.com/Maintainerr/Maintainerr) |
 | [Kometa](https://kometa.wiki) | Plex metadata manager (formerly Plex Meta Manager) | GPL v3 | [GitHub](https://github.com/Kometa-Team/Kometa) · [Docs](https://kometa.wiki) |
 
 ---
