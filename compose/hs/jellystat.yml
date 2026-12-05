@@ -1,0 +1,42 @@
+services:
+  # Jellystat - Statistics & Watch History for Jellyfin (Tautulli equivalent)
+  # https://github.com/CyferShepard/Jellystat
+  jellystat:
+    image: cyfershepard/jellystat:latest
+    container_name: jellystat
+    security_opt:
+      - no-new-privileges:true
+    restart: unless-stopped
+    profiles: ["media", "all"]
+    depends_on:
+      - jellystat-db
+    networks:
+      - default
+    #lan-port: "$JELLYSTAT_PORT:3000"  # not published; opt in with: ./manage.sh lan-ports on <app>
+    volumes:
+      - $DOCKERDIR/appdata/jellystat/backup-data:/app/backend/backup-data
+    environment:
+      TZ: $TZ
+      POSTGRES_USER: jellystat
+      POSTGRES_PASSWORD: ${JELLYSTAT_DB_PASSWORD:?JELLYSTAT_DB_PASSWORD must be set in .env}
+      POSTGRES_IP: jellystat-db
+      POSTGRES_PORT: 5432
+      JWT_SECRET: ${JELLYSTAT_JWT_SECRET:?JELLYSTAT_JWT_SECRET must be set in .env}
+    # DOCKER-LABELS-PLACEHOLDER
+
+  jellystat-db:
+    image: postgres:15-alpine
+    container_name: jellystat-db
+    security_opt:
+      - no-new-privileges:true
+    restart: unless-stopped
+    profiles: ["media", "all"]
+    networks:
+      - default
+    volumes:
+      - $DOCKERDIR/appdata/jellystat/db:/var/lib/postgresql/data
+    environment:
+      TZ: $TZ
+      POSTGRES_USER: jellystat
+      POSTGRES_PASSWORD: ${JELLYSTAT_DB_PASSWORD:?JELLYSTAT_DB_PASSWORD must be set in .env}
+      POSTGRES_DB: jellystat

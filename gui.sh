@@ -257,9 +257,8 @@ _wizard_page2_network() {
 _wizard_page3_traefik() {
   _radiolist "Setup (3/6) — Traefik Access Mode" \
 "How should Traefik handle incoming requests?" \
-    "external" "External only — Traefik faces the internet directly"    "off" \
-    "hybrid"   "Hybrid — LAN + optional tunnel (recommended)"          "on"  \
-    "local"    "Local only — LAN access, no public exposure"            "off" || return 1
+    "hybrid" "Hybrid — LAN + remote tunnel (recommended)"     "on"  \
+    "local"  "Local only — LAN access, no public exposure"   "off" || return 1
   INSTALL_TRAEFIK_MODE="$TUI_RESULT"
 
   _radiolist "Setup (3/6) — Authentication" \
@@ -284,18 +283,38 @@ _wizard_page4_tunnel() {
 }
 
 _wizard_page5_apps() {
-  # Popular defaults
-  local popular=(sonarr radarr prowlarr qbittorrent jellyfin portainer homepage)
+  _radiolist "Setup (5/6) — Media Stack Preset" \
+"Pick a pre-wired media stack (or Custom to choose individual apps):" \
+    "plex-full"     "Plex Full Stack (+ recyclarr, dozzle, watchtower, tautulli, homepage, portainer)" "on" \
+    "jellyfin-full" "Jellyfin Full Stack (+ recyclarr, jellystat, dozzle, watchtower, homepage, portainer)" "off" \
+    "plex-vpn"      "Plex Full Stack + qBittorrent-VPN (Gluetun), FlareSolverr, Unpackerr" "off" \
+    "jellyfin-vpn"  "Jellyfin Full Stack + qBittorrent-VPN (Gluetun), FlareSolverr, Unpackerr" "off" \
+    "custom"        "Custom — choose individual apps from catalog" "off" || return 1
 
-  # Build checklist items: "app" "description" "on|off"
+  case "$TUI_RESULT" in
+    plex-full)
+      INSTALL_APPS="plex,sonarr,radarr,prowlarr,bazarr,sabnzbd,seerr,tautulli,recyclarr,homepage,dozzle,portainer,watchtower"
+      return 0 ;;
+    jellyfin-full)
+      INSTALL_APPS="jellyfin,sonarr,radarr,prowlarr,bazarr,sabnzbd,seerr,jellystat,recyclarr,homepage,dozzle,portainer,watchtower"
+      return 0 ;;
+    plex-vpn)
+      INSTALL_APPS="plex,sonarr,radarr,prowlarr,bazarr,sabnzbd,qbittorrent-vpn,flaresolverr,unpackerr,seerr,tautulli,recyclarr,homepage,dozzle,portainer,watchtower"
+      return 0 ;;
+    jellyfin-vpn)
+      INSTALL_APPS="jellyfin,sonarr,radarr,prowlarr,bazarr,sabnzbd,qbittorrent-vpn,flaresolverr,unpackerr,seerr,jellystat,recyclarr,homepage,dozzle,portainer,watchtower"
+      return 0 ;;
+  esac
+
+  # Custom checklist
+  local popular=(plex sonarr radarr prowlarr bazarr sabnzbd seerr recyclarr homepage dozzle portainer watchtower)
+
   local items=()
   local app_name
   while IFS= read -r app_name; do
     local state="off"
     for p in "${popular[@]}"; do [[ "$app_name" == "$p" ]] && state="on"; done
-    # Get display name from catalog if available
-    local label="$app_name"
-    items+=("$app_name" "$label" "$state")
+    items+=("$app_name" "$app_name" "$state")
   done < <(_list_available_apps)
 
   _checklist "Setup (5/6) — Apps to Install" \
@@ -343,6 +362,7 @@ _run_first_install() {
   export INSTALL_HOSTNAME INSTALL_USER INSTALL_TIMEZONE INSTALL_DOCKERDIR INSTALL_DATADIR
   export INSTALL_DOMAIN INSTALL_DNS_PROVIDER INSTALL_SERVER_IP
   export INSTALL_TRAEFIK_MODE INSTALL_AUTH_SYSTEM INSTALL_TUNNEL INSTALL_APPS
+  export INSTALL_START_STACK="Y" INSTALL_AUTO_WIRE="Y"
   [[ -n "${INSTALL_CF_TOKEN:-}"  ]] && export INSTALL_CF_TOKEN
   [[ -n "${INSTALL_CF_EMAIL:-}"  ]] && export INSTALL_CF_EMAIL
 
@@ -622,7 +642,11 @@ _management_menu() {
 
 Choose an action:" \
       "status"   "📊  Stack status — running containers + URLs" \
+      "doctor"   "🩺  Health check — containers, mounts, TLS, live app APIs" \
       "apps"     "📦  App management — add / remove / update" \
+      "wire"     "🔗  Connect media stack — auto-wire Prowlarr/Arr/SAB/Seerr/Recyclarr" \
+      "creds"    "🔑  API keys & URLs — show generated secrets and internal endpoints" \
+      "backup"   "💾  Backup — create portable rollout archive for a new server" \
       "tunnel"   "🌐  Tunnel — ${method} health, setup, repair" \
       "security" "🔒  Security — auth, CrowdSec" \
       "logs"     "📋  Logs — tail container output" \
@@ -631,7 +655,11 @@ Choose an action:" \
 
     case "$TUI_RESULT" in
       status)   _run "Stack status"  "${SCRIPT_DIR}/manage.sh" status ;;
+      doctor)   _run "Health check"  "${SCRIPT_DIR}/manage.sh" doctor ;;
       apps)     _menu_apps ;;
+      wire)     _run "Connecting media stack" "${SCRIPT_DIR}/manage.sh" wire ;;
+      creds)    _run "Credentials & URLs"     "${SCRIPT_DIR}/manage.sh" creds ;;
+      backup)   _run "Creating rollout backup" "${SCRIPT_DIR}/manage.sh" backup ;;
       tunnel)   _menu_tunnel ;;
       security) _menu_security ;;
       logs)     _menu_logs ;;

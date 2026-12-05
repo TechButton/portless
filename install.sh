@@ -24,6 +24,8 @@ source "${SCRIPT_DIR}/lib/mount.sh"
 source "${SCRIPT_DIR}/lib/tailscale.sh"
 source "${SCRIPT_DIR}/lib/headscale.sh"
 source "${SCRIPT_DIR}/lib/netbird.sh"
+source "${SCRIPT_DIR}/lib/wire.sh"
+source "${SCRIPT_DIR}/lib/ops.sh"
 
 # Private per-user log dir (0.8.14) — was a fixed /tmp/portless-install.log
 (umask 077 && mkdir -p "$PORTLESS_LOG_DIR")
@@ -50,9 +52,14 @@ trap '_on_error' ERR
 
 _load_answers() {
   local file="${ANSWERS_FILE:-}"
+  local explicit=0
+  [[ -n "$file" ]] && explicit=1
   [[ -z "$file" && -f "${SCRIPT_DIR}/portless-answers.sh" ]] && file="${SCRIPT_DIR}/portless-answers.sh"
   [[ -z "$file" ]] && return 0
   if [[ ! -f "$file" ]]; then
+    if (( explicit == 1 )); then
+      die "Answers file not found: $file"
+    fi
     log_warn "Answers file not found: $file"
     return 0
   fi
@@ -426,24 +433,63 @@ _migrate_finish() {
 main() {
   # ── Argument parsing ────────────────────────────────────────────────────────
   ANSWERS_FILE=""
+  FROM_BACKUP=""
+  PORTLESS_NO_TUNNEL="${PORTLESS_NO_TUNNEL:-0}"
+  PORTLESS_NO_MOUNTS="${PORTLESS_NO_MOUNTS:-0}"
+  PORTLESS_ADVANCED="${PORTLESS_ADVANCED:-0}"
+  PORTLESS_MIGRATE="${PORTLESS_MIGRATE:-0}"
   while [[ $# -gt 0 ]]; do
     case "$1" in
-      --answers=*) ANSWERS_FILE="${1#--answers=}"; shift ;;
-      --answers)   ANSWERS_FILE="${2:-}"; shift 2 ;;
-      *)           shift ;;
+      --answers=*)     ANSWERS_FILE="${1#--answers=}"; shift ;;
+      --answers)       ANSWERS_FILE="${2:-}"; shift 2 ;;
+      --from-backup=*) FROM_BACKUP="${1#--from-backup=}"; shift ;;
+      --from-backup)   FROM_BACKUP="${2:-}"; shift 2 ;;
+      --no-tunnel|--staging) PORTLESS_NO_TUNNEL=1; shift ;;
+      --no-mounts)     PORTLESS_NO_MOUNTS=1; shift ;;
+      --advanced)      PORTLESS_ADVANCED=1; shift ;;
+      --migrate)       PORTLESS_MIGRATE=1; shift ;;
+      --help|-h)
+        cat <<'HELP'
+Usage: ./install.sh [options]
+
+Options:
+  --answers <file>        Load pre-filled answers (see portless-answers.sh.example)
+  --from-backup <archive> Roll out a new server from a ./manage.sh backup archive
+                          (local .tar.gz path or user@old-server:/path/backup.tar.gz)
+  --no-tunnel             Disable remote tunnels/ACME during --from-backup (safe staging test)
+  --no-mounts             Skip restoring /etc/fstab NFS/SMB share mounts during --from-backup
+  --advanced              Show all optional prompts (Traefik mode, CrowdSec, staging cert, etc.)
+  --migrate               Prompt to import appdata/secrets from an existing server
+  -h, --help              Show this help
+HELP
+        exit 0
+        ;;
+      *)               shift ;;
     esac
   done
+  export PORTLESS_ADVANCED PORTLESS_MIGRATE PORTLESS_NO_TUNNEL PORTLESS_NO_MOUNTS
 
   _load_answers
 
   banner "portless Setup Wizard  v${PORTLESS_VERSION}"
+  echo -e "  Build a complete, connected self-hosted media server in minutes."
   echo -e "  Works with ${BOLD}any ISP${RESET} — no port forwarding or firewall changes needed."
-  echo -e "  Choose your remote access method: ${BOLD}Cloudflare Tunnel${RESET} (free, easiest),"
-  echo -e "  ${BOLD}Pangolin${RESET} or ${BOLD}Headscale${RESET} (self-hosted VPS), ${BOLD}Tailscale${RESET} or ${BOLD}Netbird${RESET} (VPN mesh)."
   echo -e "  Your home IP is ${BOLD}never exposed${RESET} to the internet."
   echo ""
-  echo -e "  ${DIM}Logs → ${LOG_FILE}${RESET}"
+  echo -e "  ${DIM}Logs → ${LOG_FILE}   |   Full prompts: ./install.sh --advanced${RESET}"
   echo ""
+
+  # ── Rollout from backup fast-path ───────────────────────────────────────────
+  if [[ -n "$FROM_BACKUP" ]]; then
+    phase1_system_check
+    local -a _rollout_args=("$FROM_BACKUP")
+    [[ "${PORTLESS_NO_TUNNEL:-0}" == "1" ]] && _rollout_args+=("--no-tunnel")
+    [[ "${PORTLESS_NO_MOUNTS:-0}" == "1" ]] && _rollout_args+=("--no-mounts")
+    ops_rollout_from_backup "${_rollout_args[@]}"
+    echo ""
+    echo -e "${DIM}Manage anytime: ${BOLD}./manage.sh doctor${RESET}  |  ${BOLD}./manage.sh status${RESET}  |  ${BOLD}./manage.sh creds${RESET}"
+    return 0
+  fi
 
   _check_resume
 
@@ -461,9 +507,13 @@ main() {
     _phase_complete "phase2"
   fi
 
-  # ── Migration (one-time prompt before phase 3 runs) ─────────────────────────
+  # ── Migration (only when --migrate, --advanced, or INSTALL_MIGRATE=Y) ───────
   if ! _phase_is_done "phase3"; then
-    _migrate_from_old_server
+    if [[ "$PORTLESS_MIGRATE" == "1" || "$PORTLESS_ADVANCED" == "1" || "${INSTALL_MIGRATE:-}" =~ ^[Yy]$ ]]; then
+      _migrate_from_old_server
+    else
+      state_set ".install.migration_done = true"
+    fi
   fi
 
   # ── Phase 3 ─────────────────────────────────────────────────────────────────
@@ -495,14 +545,25 @@ main() {
     _phase_complete "phase5"
   fi
 
+  # Infer Traefik access mode from tunnel choice if not explicitly set
+  if [[ -z "${TRAEFIK_ACCESS_MODE:-}" ]]; then
+    if [[ "${TUNNEL_METHOD:-none}" == "none" ]]; then
+      TRAEFIK_ACCESS_MODE="local"
+    else
+      TRAEFIK_ACCESS_MODE="hybrid"
+    fi
+    state_set ".traefik.access_mode = \"${TRAEFIK_ACCESS_MODE}\""
+    log_sub "Traefik access mode: ${TRAEFIK_ACCESS_MODE} (inferred from remote access choice)"
+  fi
+
   traefik_ask_crowdsec   # after tunnel is known — behaviour changes based on tunnel type
   phase6_generate_deploy
 
   echo ""
-  log_ok "Setup complete! Your homelab is up and running."
+  log_ok "Setup complete! Your media server is online and connected."
   state_summary
   echo ""
-  echo -e "${DIM}To manage your stack later: ${BOLD}./manage.sh --help${RESET}"
+  echo -e "${DIM}Manage anytime: ${BOLD}./manage.sh status${RESET}  |  ${BOLD}./manage.sh wire${RESET}  |  ${BOLD}./manage.sh creds${RESET}"
 }
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -549,6 +610,17 @@ phase1_system_check() {
         if [[ -n "$_abs_answers" ]]; then
           _reexec_cmd+=$(printf ' --answers %q' "$_abs_answers")
         fi
+        if [[ -n "${FROM_BACKUP:-}" ]]; then
+          local _abs_backup="$FROM_BACKUP"
+          if [[ "$_abs_backup" != *:* && "$_abs_backup" != /* ]]; then
+            _abs_backup="$(realpath "$_abs_backup" 2>/dev/null || echo "$_abs_backup")"
+          fi
+          _reexec_cmd+=$(printf ' --from-backup %q' "$_abs_backup")
+        fi
+        [[ "${PORTLESS_NO_TUNNEL:-0}" == "1" ]] && _reexec_cmd+=" --no-tunnel"
+        [[ "${PORTLESS_NO_MOUNTS:-0}" == "1" ]] && _reexec_cmd+=" --no-mounts"
+        [[ "${PORTLESS_ADVANCED:-0}" == "1" ]] && _reexec_cmd+=" --advanced"
+        [[ "${PORTLESS_MIGRATE:-0}" == "1" ]]  && _reexec_cmd+=" --migrate"
         exec sg docker -c "$_reexec_cmd"
       fi
     else
@@ -595,32 +667,74 @@ phase2_basic_config() {
   detect_user_ids
   detect_timezone
 
-  # Hostname / server nickname
-  local default_hostname
+  local default_hostname default_dockerdir default_datadir
   default_hostname=$(hostname -s 2>/dev/null || echo "portless")
-  ans_prompt_input "HOSTNAME" "Server nickname (used in file/folder names)" "$default_hostname"
-  CFG_HOSTNAME="${REPLY,,}"  # lowercase
-  CFG_HOSTNAME="${CFG_HOSTNAME//[^a-z0-9-]/-}"  # sanitize
+  default_hostname="${default_hostname,,}"
+  default_hostname="${default_hostname//[^a-z0-9-]/-}"
+  default_dockerdir="/home/${DETECTED_USER}/docker"
+  default_datadir="/mnt/data"
 
-  # Linux user
-  ans_prompt_input "USER" "Linux username" "$DETECTED_USER"
-  CFG_USER="$REPLY"
-  CFG_PUID=$(id -u "$CFG_USER" 2>/dev/null || echo "$DETECTED_PUID")
-  CFG_PGID=$(id -g "$CFG_USER" 2>/dev/null || echo "$DETECTED_PGID")
-  log_info "PUID=$CFG_PUID  PGID=$CFG_PGID"
+  # Express path: show all auto-detected defaults in one screen and accept
+  # with a single Enter (unless --advanced or answers-file overrides are used).
+  local _use_express=0
+  if [[ "${PORTLESS_ADVANCED:-0}" != "1" \
+     && -z "${INSTALL_HOSTNAME:-}${INSTALL_USER:-}${INSTALL_TIMEZONE:-}${INSTALL_DOCKERDIR:-}${INSTALL_DATADIR:-}${INSTALL_DOWNLOADSDIR:-}" ]]; then
+    echo ""
+    echo -e "  ${BOLD}Detected system settings:${RESET}"
+    echo -e "    Hostname:   ${CYAN}${default_hostname}${RESET}"
+    echo -e "    User:       ${CYAN}${DETECTED_USER}${RESET} (PUID=${DETECTED_PUID}, PGID=${DETECTED_PGID})"
+    echo -e "    Timezone:   ${CYAN}${DETECTED_TZ}${RESET}"
+    echo -e "    Docker dir: ${CYAN}${default_dockerdir}${RESET}"
+    echo -e "    Media dir:  ${CYAN}${default_datadir}${RESET}  (downloads: ${default_datadir}/downloads)"
+    echo ""
+    if ans_prompt_yn "EXPRESS_ACCEPT" "Use these defaults?" "Y"; then
+      _use_express=1
+    fi
+  fi
 
-  # Timezone
-  ans_prompt_input "TIMEZONE" "Timezone" "$DETECTED_TZ"
-  CFG_TIMEZONE="$REPLY"
+  if (( _use_express == 1 )); then
+    CFG_HOSTNAME="$default_hostname"
+    CFG_USER="$DETECTED_USER"
+    CFG_PUID="$DETECTED_PUID"
+    CFG_PGID="$DETECTED_PGID"
+    CFG_TIMEZONE="$DETECTED_TZ"
+    CFG_DOCKERDIR="$default_dockerdir"
+    CFG_DATADIR="$default_datadir"
+    CFG_DOWNLOADSDIR="${CFG_DATADIR}/downloads"
+  else
+    # Hostname / server nickname
+    ans_prompt_input "HOSTNAME" "Server nickname (used in file/folder names)" "$default_hostname"
+    CFG_HOSTNAME="${REPLY,,}"  # lowercase
+    CFG_HOSTNAME="${CFG_HOSTNAME//[^a-z0-9-]/-}"  # sanitize
 
-  # Docker directory
-  local default_dockerdir="/home/${CFG_USER}/docker"
-  ans_prompt_input "DOCKERDIR" "Docker data directory (will be created if needed)" "$default_dockerdir"
-  CFG_DOCKERDIR="$REPLY"
+    # Linux user
+    ans_prompt_input "USER" "Linux username" "$DETECTED_USER"
+    CFG_USER="$REPLY"
+    CFG_PUID=$(id -u "$CFG_USER" 2>/dev/null || echo "$DETECTED_PUID")
+    CFG_PGID=$(id -g "$CFG_USER" 2>/dev/null || echo "$DETECTED_PGID")
+    log_info "PUID=$CFG_PUID  PGID=$CFG_PGID"
 
-  # Data directory (for media files)
-  ans_prompt_input "DATADIR" "Media/data directory (where your movies, TV, etc. live)" "/mnt/data"
-  CFG_DATADIR="${REPLY%/}"   # strip trailing slash to avoid double-slash in paths
+    # Timezone
+    ans_prompt_input "TIMEZONE" "Timezone" "$DETECTED_TZ"
+    CFG_TIMEZONE="$REPLY"
+
+    # Docker directory
+    default_dockerdir="/home/${CFG_USER}/docker"
+    ans_prompt_input "DOCKERDIR" "Docker data directory (will be created if needed)" "$default_dockerdir"
+    CFG_DOCKERDIR="$REPLY"
+
+    # Data directory (for media files)
+    ans_prompt_input "DATADIR" "Media/data directory (where your movies, TV, etc. live)" "$default_datadir"
+    CFG_DATADIR="${REPLY%/}"   # strip trailing slash to avoid double-slash in paths
+
+    # Downloads directory (default under media dir — asked here instead of mid-deploy)
+    if [[ -n "${INSTALL_DOWNLOADSDIR:-}" || "${PORTLESS_ADVANCED:-0}" == "1" ]]; then
+      ans_prompt_input "DOWNLOADSDIR" "Downloads directory" "${CFG_DATADIR}/downloads"
+      CFG_DOWNLOADSDIR="${REPLY%/}"
+    else
+      CFG_DOWNLOADSDIR="${CFG_DATADIR}/downloads"
+    fi
+  fi
 
   # Initialize state
   state_init "$CFG_DOCKERDIR"
@@ -630,11 +744,12 @@ phase2_basic_config() {
   [[ "$CFG_PUID" =~ ^[0-9]+$ ]] || die "PUID must be numeric: $CFG_PUID"
   [[ "$CFG_PGID" =~ ^[0-9]+$ ]] || die "PGID must be numeric: $CFG_PGID"
   state_set "
-    .install.user     = $(_jq_arg "$CFG_USER") |
-    .install.puid     = $CFG_PUID |
-    .install.pgid     = $CFG_PGID |
-    .install.timezone = $(_jq_arg "$CFG_TIMEZONE") |
-    .install.datadir  = $(_jq_arg "$CFG_DATADIR")
+    .install.user         = $(_jq_arg "$CFG_USER") |
+    .install.puid         = $CFG_PUID |
+    .install.pgid         = $CFG_PGID |
+    .install.timezone     = $(_jq_arg "$CFG_TIMEZONE") |
+    .install.datadir      = $(_jq_arg "$CFG_DATADIR") |
+    .install.downloadsdir = $(_jq_arg "$CFG_DOWNLOADSDIR")
   "
 
   # Create Docker directory structure first — secrets dir must exist before
@@ -735,30 +850,49 @@ phase3_domain_network() {
       done
     fi
 
-    ans_prompt_input "CF_EMAIL" "Cloudflare account email" ""
-    CFG_CF_EMAIL="$REPLY"
+    if [[ -n "${INSTALL_CF_EMAIL:-}" ]]; then
+      CFG_CF_EMAIL="$INSTALL_CF_EMAIL"
+      log_sub "Cloudflare email: $CFG_CF_EMAIL  ${DIM}(answers file)${RESET}"
+    elif [[ "${PORTLESS_ADVANCED:-0}" == "1" ]]; then
+      ans_prompt_input "CF_EMAIL" "Cloudflare account email (optional)" ""
+      CFG_CF_EMAIL="$REPLY"
+    else
+      CFG_CF_EMAIL=""
+    fi
   else
     CFG_CF_TOKEN="CHANGE_ME"
-    CFG_CF_EMAIL="CHANGE_ME"
+    CFG_CF_EMAIL=""
     log_warn "Manual DNS: you will need to create DNS records and obtain TLS certs yourself."
-    log_warn "Update CF_API_TOKEN and CLOUDFLARE_EMAIL in your .env once ready."
+    log_warn "Update CF_API_TOKEN in your .env once ready."
   fi
 
-  # Server LAN IP
+  # Server LAN IP (auto-detected silently in Express mode unless invalid/unset)
   detect_lan_ip
-  echo ""
-  ans_prompt_input "SERVER_IP" "Server LAN IP address" "$DETECTED_LAN_IP"
-  CFG_SERVER_IP="$REPLY"
+  if [[ -n "${INSTALL_SERVER_IP:-}" ]]; then
+    CFG_SERVER_IP="$INSTALL_SERVER_IP"
+    log_sub "Server LAN IP: $CFG_SERVER_IP  ${DIM}(answers file)${RESET}"
+  elif [[ "${PORTLESS_ADVANCED:-0}" != "1" ]] && validate_ip "${DETECTED_LAN_IP:-}"; then
+    CFG_SERVER_IP="$DETECTED_LAN_IP"
+    log_ok "Detected LAN IP: $CFG_SERVER_IP"
+  else
+    echo ""
+    ans_prompt_input "SERVER_IP" "Server LAN IP address" "$DETECTED_LAN_IP"
+    CFG_SERVER_IP="$REPLY"
+  fi
   while ! validate_ip "$CFG_SERVER_IP"; do
     log_warn "Invalid IP address format"
     prompt_input "Server LAN IP address" "$DETECTED_LAN_IP"
     CFG_SERVER_IP="$REPLY"
   done
 
-  # Save to state
+  # Save to state (including CF token so Phase 5 Cloudflare Tunnel / Pangolin
+  # DNS automation can reuse it without prompting a second time; state is 0600)
   state_set_kv "domain" "$CFG_DOMAIN"
   state_set_kv "server_ip" "$CFG_SERVER_IP"
+  local _cf_state_token=""
+  [[ "${CFG_CF_TOKEN:-}" != "CHANGE_ME" ]] && _cf_state_token="${CFG_CF_TOKEN:-}"
   state_set "
+    .cloudflare_api_token = $(_jq_arg "$_cf_state_token") |
     .install.cf_email     = $(_jq_arg "${CFG_CF_EMAIL:-}") |
     .install.dns_provider = $(_jq_arg "$CFG_DNS_PROVIDER")
   "
@@ -766,7 +900,8 @@ phase3_domain_network() {
   log_ok "Domain & network configured"
 
   # ── Traefik access mode ───────────────────────────────────────────────────────
-  # If INSTALL_TRAEFIK_MODE is set, skip the interactive wizard.
+  # In Express mode this is inferred from Phase 5 (LAN-only → local, tunnel → hybrid)
+  # so we don't ask the same question twice. Always honored if set via answers or --advanced.
   if [[ -n "${INSTALL_TRAEFIK_MODE:-}" ]]; then
     case "${INSTALL_TRAEFIK_MODE,,}" in
       hybrid) TRAEFIK_ACCESS_MODE="hybrid" ;;
@@ -776,8 +911,10 @@ phase3_domain_network() {
     esac
     state_set ".traefik.access_mode = \"$TRAEFIK_ACCESS_MODE\""
     log_sub "Traefik mode: $TRAEFIK_ACCESS_MODE  ${DIM}(answers file)${RESET}"
-  else
+  elif [[ "${PORTLESS_ADVANCED:-0}" == "1" ]]; then
     traefik_setup_wizard
+  else
+    TRAEFIK_ACCESS_MODE=""
   fi
 
   # ── Auth system ───────────────────────────────────────────────────────────────
@@ -804,21 +941,16 @@ phase3_domain_network() {
 phase4_app_selection() {
   log_step "Phase 4: App Selection"
 
-  echo -e "${DIM}Select which services to deploy. Core services are always included.${RESET}"
-  echo ""
-  echo -e "  ${BOLD}[CORE — always included]${RESET}"
-  echo -e "  ${GREEN}✓${RESET} Traefik (reverse proxy + automatic HTTPS)"
-  echo -e "  ${GREEN}✓${RESET} Socket Proxy (secure Docker socket access)"
-  echo -e "  ${GREEN}✓${RESET} Newt (Pangolin tunnel client)"
+  echo -e "${DIM}Core infrastructure is always included: Traefik (HTTPS reverse proxy) + Socket Proxy.${RESET}"
   echo ""
 
-  # Define categories
+  # Define categories (for Custom mode)
   declare -A CATEGORY_APPS
-  CATEGORY_APPS["MEDIA"]="plex jellyfin"
-  CATEGORY_APPS["ARR"]="sonarr radarr lidarr bazarr prowlarr"
-  CATEGORY_APPS["DOWNLOADS"]="sabnzbd qbittorrent-vpn"
-  CATEGORY_APPS["MANAGEMENT"]="portainer vscode dozzle wud uptime-kuma it-tools"
-  CATEGORY_APPS["REQUESTS"]="overseerr"
+  CATEGORY_APPS["MEDIA"]="plex jellyfin emby audiobookshelf tautulli jellystat kometa"
+  CATEGORY_APPS["ARR"]="sonarr radarr lidarr bazarr prowlarr recyclarr flaresolverr cleanuparr"
+  CATEGORY_APPS["DOWNLOADS"]="sabnzbd qbittorrent-vpn qbittorrent unpackerr"
+  CATEGORY_APPS["REQUESTS"]="seerr wizarr readmeabook"
+  CATEGORY_APPS["MANAGEMENT"]="homepage dozzle portainer watchtower wud uptime-kuma vscode it-tools"
   CATEGORY_APPS["OTHER"]="stirling-pdf maintainerr notifiarr"
 
   CFG_SELECTED_APPS=()
@@ -832,35 +964,124 @@ phase4_app_selection() {
       [[ -n "$_app" ]] && CFG_SELECTED_APPS+=("$_app")
     done
   else
-    # Interactive: category-by-category checklist
-    for category in MEDIA ARR DOWNLOADS MANAGEMENT REQUESTS OTHER; do
-      echo -e "  ${BOLD}[${category}]${RESET}"
-      local apps_in_cat
-      read -ra apps_in_cat <<< "${CATEGORY_APPS[$category]}"
+    # Quick Media Server Presets — 1 keypress for a complete, pre-wired stack
+    ans_prompt_select "PRESET" "Choose a media server stack (or Custom):" \
+      "Plex Media Server (Full Stack) — plex, sonarr, radarr, prowlarr, bazarr, sabnzbd, seerr, tautulli, recyclarr, homepage, dozzle, portainer, watchtower" \
+      "Jellyfin Media Server (Full Stack) — jellyfin, sonarr, radarr, prowlarr, bazarr, sabnzbd, seerr, jellystat, recyclarr, homepage, dozzle, portainer, watchtower" \
+      "Plex + VPN Torrents — Plex full stack + qbittorrent-vpn (Gluetun), flaresolverr, unpackerr" \
+      "Jellyfin + VPN Torrents — Jellyfin full stack + qbittorrent-vpn (Gluetun), flaresolverr, unpackerr" \
+      "Minimal Plex Streamer — plex, seerr, homepage" \
+      "Minimal Jellyfin Streamer — jellyfin, seerr, homepage" \
+      "Custom — pick individual apps by category"
 
-      local display_names=()
-      for app in "${apps_in_cat[@]}"; do
-        local desc=""
-        local catalog="${SCRIPT_DIR}/lib/apps/${app}.sh"
-        if [[ -f "$catalog" ]]; then
-          # shellcheck source=/dev/null
-          APP_DESCRIPTION=""
-          source "$catalog"
-          desc="$APP_DESCRIPTION"
-        fi
-        display_names+=("${app} — ${desc}")
-      done
+    case "$REPLY" in
+      "Plex Media Server"*)
+        CFG_SELECTED_APPS=(plex sonarr radarr prowlarr bazarr sabnzbd seerr tautulli recyclarr homepage dozzle portainer watchtower)
+        ;;
+      "Jellyfin Media Server"*)
+        CFG_SELECTED_APPS=(jellyfin sonarr radarr prowlarr bazarr sabnzbd seerr jellystat recyclarr homepage dozzle portainer watchtower)
+        ;;
+      "Plex + VPN"*)
+        CFG_SELECTED_APPS=(plex sonarr radarr prowlarr bazarr sabnzbd qbittorrent-vpn flaresolverr unpackerr seerr tautulli recyclarr homepage dozzle portainer watchtower)
+        ;;
+      "Jellyfin + VPN"*)
+        CFG_SELECTED_APPS=(jellyfin sonarr radarr prowlarr bazarr sabnzbd qbittorrent-vpn flaresolverr unpackerr seerr jellystat recyclarr homepage dozzle portainer watchtower)
+        ;;
+      "Minimal Plex"*)
+        CFG_SELECTED_APPS=(plex seerr homepage)
+        ;;
+      "Minimal Jellyfin"*)
+        CFG_SELECTED_APPS=(jellyfin seerr homepage)
+        ;;
+      Custom*)
+        echo ""
+        for category in MEDIA ARR DOWNLOADS REQUESTS MANAGEMENT OTHER; do
+          echo -e "  ${BOLD}[${category}]${RESET}"
+          local apps_in_cat
+          read -ra apps_in_cat <<< "${CATEGORY_APPS[$category]}"
 
-      prompt_checklist "Select ${category} apps (or press Enter to skip):" "${display_names[@]}"
+          local display_names=()
+          for app in "${apps_in_cat[@]}"; do
+            local desc=""
+            local catalog="${SCRIPT_DIR}/lib/apps/${app}.sh"
+            if [[ -f "$catalog" ]]; then
+              APP_DESCRIPTION=""
+              # shellcheck source=/dev/null
+              source "$catalog"
+              desc="$APP_DESCRIPTION"
+            fi
+            display_names+=("${app} — ${desc}")
+          done
 
-      for selected in "${SELECTED_ITEMS[@]}"; do
-        # Extract app name (before ' — ')
-        local app_name="${selected%% —*}"
-        app_name="${app_name%% }"  # trim trailing space
-        CFG_SELECTED_APPS+=("$app_name")
-      done
+          prompt_checklist "Select ${category} apps (or press Enter to skip):" "${display_names[@]}"
+
+          for selected in "${SELECTED_ITEMS[@]}"; do
+            local app_name="${selected%% —*}"
+            app_name="${app_name%% }"
+            CFG_SELECTED_APPS+=("$app_name")
+          done
+          echo ""
+        done
+        ;;
+    esac
+
+    # Allow quickly tacking on extra apps to any preset (skipped in answers mode)
+    if [[ -z "${INSTALL_PRESET:-}" && "$REPLY" != Custom* ]]; then
       echo ""
-    done
+      prompt_input "Add any extra apps? (comma-separated, e.g. audiobookshelf,watchtower — Enter to skip)" ""
+      if [[ -n "$REPLY" ]]; then
+        IFS=',' read -ra _extra_apps <<< "$REPLY"
+        for _ea in "${_extra_apps[@]}"; do
+          _ea="${_ea//[[:space:]]/}"
+          if [[ -n "$_ea" && -f "${SCRIPT_DIR}/lib/apps/${_ea}.sh" ]]; then
+            CFG_SELECTED_APPS+=("$_ea")
+          elif [[ -n "$_ea" ]]; then
+            log_warn "Unknown app '${_ea}' — skipping (add later with: ./manage.sh add <app>)"
+          fi
+        done
+      fi
+    fi
+  fi
+
+  # Deduplicate selected apps while preserving order
+  local -A _seen_apps=()
+  local -a _unique_apps=()
+  local _a
+  for _a in "${CFG_SELECTED_APPS[@]:-}"; do
+    [[ -n "$_a" ]] || continue
+    if [[ -z "${_seen_apps[$_a]:-}" ]]; then
+      _seen_apps["$_a"]=1
+      _unique_apps+=("$_a")
+    fi
+  done
+  CFG_SELECTED_APPS=("${_unique_apps[@]:-}")
+
+  # Optional 1-line credential prompts only for selected apps that need them
+  # Note: treat explicitly set empty string (INSTALL_PLEX_CLAIM="") as answered/skipped.
+  if [[ -n "${_seen_apps[plex]:-}" ]]; then
+    if [[ -n "${INSTALL_PLEX_CLAIM+x}" ]]; then
+      CFG_PLEX_CLAIM="$INSTALL_PLEX_CLAIM"
+    else
+      echo ""
+      prompt_input "Plex claim token from https://plex.tv/claim (optional — Enter to skip)" ""
+      CFG_PLEX_CLAIM="$REPLY"
+    fi
+  fi
+  if [[ -n "${_seen_apps[qbittorrent-vpn]:-}" ]]; then
+    if [[ -n "${INSTALL_VPN_PROVIDER+x}" ]]; then
+      CFG_VPN_PROVIDER="$INSTALL_VPN_PROVIDER"
+    else
+      echo ""
+      log_info "qBittorrent-VPN will automatically include Gluetun VPN."
+      prompt_input "Gluetun VPN provider (e.g. mullvad, protonvpn, pia — Enter to set in .env later)" ""
+      CFG_VPN_PROVIDER="$REPLY"
+    fi
+    if [[ -n "${CFG_VPN_PROVIDER:-}" ]]; then
+      ans_prompt_secret "VPN_WG_KEY" "WireGuard private key"
+      CFG_VPN_WG_KEY="$REPLY"
+      ans_prompt_input "VPN_WG_ADDR" "WireGuard addresses (e.g. 10.2.0.2/32)" ""
+      CFG_VPN_WG_ADDR="$REPLY"
+    fi
   fi
 
   # Assign ports, check for conflicts
@@ -868,9 +1089,13 @@ phase4_app_selection() {
   declare -A ASSIGNED_PORTS
   local used_ports=()
 
-  for app in "${CFG_SELECTED_APPS[@]}"; do
+  for app in "${CFG_SELECTED_APPS[@]:-}"; do
+    [[ -n "$app" ]] || continue
     local catalog="${SCRIPT_DIR}/lib/apps/${app}.sh"
-    [[ -f "$catalog" ]] || continue
+    if [[ ! -f "$catalog" ]]; then
+      log_warn "No catalog entry for '${app}' — skipping"
+      continue
+    fi
 
     # Reset app vars
     APP_DEFAULT_HOST_PORT=""
@@ -880,10 +1105,23 @@ phase4_app_selection() {
     # shellcheck source=/dev/null
     source "$catalog"
 
-    local port="$APP_DEFAULT_HOST_PORT"
+    # Background / daemon apps (e.g. watchtower) have no web UI or port
+    if [[ -z "$APP_DEFAULT_SUBDOMAIN" ]]; then
+      state_set "
+        .apps[$(_jq_arg "$app")].installed = true |
+        .apps[$(_jq_arg "$app")].port = 0 |
+        .apps[$(_jq_arg "$app")].subdomain = \"\" |
+        .apps[$(_jq_arg "$app")].domain = \"\" |
+        .apps[$(_jq_arg "$app")].auth_type = \"none\"
+      "
+      log_sub "  ${app}: background service (no web UI)"
+      continue
+    fi
+
+    local port="${APP_DEFAULT_HOST_PORT:-0}"
 
     # Check for conflict
-    if [[ " ${used_ports[*]} " =~ " ${port} " ]]; then
+    if [[ "$port" != "0" && " ${used_ports[*]} " =~ " ${port} " ]]; then
       log_warn "Port $port for $app conflicts — incrementing..."
       while [[ " ${used_ports[*]} " =~ " ${port} " ]]; do
         ((port++))
@@ -896,15 +1134,17 @@ phase4_app_selection() {
     app_state_set_installed "$app" "$port" "$APP_DEFAULT_SUBDOMAIN"
     state_set ".apps[$(_jq_arg "$app")].auth_type = $(_jq_arg "${APP_AUTH}")"
 
-    log_sub "  ${app}: port ${port} → https://${APP_DEFAULT_SUBDOMAIN}.${CFG_DOMAIN}"
+    log_sub "  ${app}: https://${APP_DEFAULT_SUBDOMAIN}.${CFG_DOMAIN}"
   done
 
   # Save to state for resume
-  local _apps_json
-  _apps_json=$(printf '%s\n' "${CFG_SELECTED_APPS[@]}" | jq -R . | jq -s .)
+  local _apps_json="[]"
+  if (( ${#CFG_SELECTED_APPS[@]} > 0 )) && [[ -n "${CFG_SELECTED_APPS[0]:-}" ]]; then
+    _apps_json=$(printf '%s\n' "${CFG_SELECTED_APPS[@]}" | jq -R 'select(length > 0)' | jq -s .)
+  fi
   state_set ".install.selected_apps = ${_apps_json}"
 
-  log_ok "App selection complete: ${#CFG_SELECTED_APPS[@]} apps selected"
+  log_ok "App selection complete: ${#CFG_SELECTED_APPS[@]} app(s) selected"
 }
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -960,14 +1200,14 @@ EOF
     "Tailscale (free, private VPN, no public URLs)" \
     "Headscale (free, self-hosted Tailscale, VPS required)" \
     "Netbird (free, WireGuard mesh, cloud or self-hosted)" \
-    "Skip — LAN only"
+    "None / Skip — LAN only"
   local choice="$REPLY"
 
   case "$choice" in
 
     Cloudflare*)
       TUNNEL_METHOD="cloudflare"
-      prompt_select "Cloudflare Tunnel setup:" \
+      ans_prompt_select "CF_SETUP" "Cloudflare Tunnel setup:" \
         "Set up a new tunnel (recommended)" \
         "Connect to an existing tunnel"
       if [[ "$REPLY" == Set* ]]; then
@@ -1028,11 +1268,19 @@ EOF
       log_ok "Netbird configured — private VPN access ready"
       ;;
 
-    Skip*)
+    None*|Skip*)
       TUNNEL_METHOD="none"
       state_set ".tunnel.method = \"none\""
-      log_warn "Skipping remote access — services will only be accessible on your LAN."
-      log_warn "Add remote access later: ./manage.sh tunnel setup"
+      log_info "LAN-only mode selected. Add remote access anytime: ./manage.sh tunnel setup"
+      echo ""
+      echo -e "  ${DIM}By default apps are only reachable at https://<app>.${CFG_DOMAIN} (which needs"
+      echo -e "  local DNS pointing *.${CFG_DOMAIN} → ${CFG_SERVER_IP}). If you don't have local DNS yet,"
+      echo -e "  we can also bind app ports directly to ${CFG_SERVER_IP} for immediate LAN access.${RESET}"
+      if ans_prompt_yn "LAN_PORTS_ALL" "Enable direct http://${CFG_SERVER_IP}:<port> access on your LAN?" "Y"; then
+        state_set '.lan_ports.apps = ["all"]'
+        CFG_LAN_BIND_IP="$CFG_SERVER_IP"
+        log_ok "Direct LAN ports enabled on ${CFG_SERVER_IP}"
+      fi
       ;;
   esac
 }
@@ -1092,9 +1340,9 @@ _gen_env_file() {
   local env_file="${CFG_DOCKERDIR}/.env"
   backup_file "$env_file"
 
-  # Downloads directory (may differ from media dir on some setups)
-  ans_prompt_input "DOWNLOADSDIR" "Downloads directory" "${CFG_DATADIR}/downloads"
-  CFG_DOWNLOADSDIR="$REPLY"
+  # Use downloads dir from Phase 2 (or state/default on resume)
+  CFG_DOWNLOADSDIR="${CFG_DOWNLOADSDIR:-${INSTALL_DOWNLOADSDIR:-$(state_get '.install.downloadsdir' 2>/dev/null || true)}}"
+  [[ -n "$CFG_DOWNLOADSDIR" ]] || CFG_DOWNLOADSDIR="${CFG_DATADIR}/downloads"
   state_set ".install.downloadsdir = $(_jq_arg "$CFG_DOWNLOADSDIR")"
 
   # umask 077 for the render: the file is created by a plain redirect inside
@@ -1113,7 +1361,7 @@ _gen_env_file() {
     "DOCKERDIR=${CFG_DOCKERDIR}" \
     "DOMAINNAME_1=${CFG_DOMAIN}" \
     "SERVER_LAN_IP=${CFG_SERVER_IP}" \
-    "CF_EMAIL=${CFG_CF_EMAIL:-CHANGE_ME}" \
+    "CF_EMAIL=${CFG_CF_EMAIL:-}" \
     "DOWNLOADSDIR=${CFG_DOWNLOADSDIR}" \
     "DATADIR=${CFG_DATADIR}" \
     "MOVIES_DIR=${CFG_DATADIR}/movies" \
@@ -1128,6 +1376,12 @@ _gen_env_file() {
     "PANGOLIN_SITE_ID=${PANGOLIN_SITE_ID:-0}"
   umask "$_old_umask"
 
+  # Apply optional overrides collected during wizard
+  [[ -n "${CFG_LAN_BIND_IP:-}" ]] && env_set_var "$env_file" LAN_BIND_IP "$CFG_LAN_BIND_IP"
+  [[ -n "${CFG_VPN_PROVIDER:-}" ]] && env_set_var "$env_file" GLUETUN_VPN_SERVICE_PROVIDER "$CFG_VPN_PROVIDER"
+  [[ -n "${CFG_VPN_WG_KEY:-}" ]]   && env_set_var "$env_file" GLUETUN_WIREGUARD_PRIVATE_KEY "$CFG_VPN_WG_KEY"
+  [[ -n "${CFG_VPN_WG_ADDR:-}" ]]  && env_set_var "$env_file" GLUETUN_WIREGUARD_ADDRESSES "$CFG_VPN_WG_ADDR"
+
   chmod 600 "$env_file"
   log_ok "Generated: $env_file"
 }
@@ -1139,9 +1393,11 @@ _scaffold_traefik_chains() {
 
 _gen_traefik_rules() {
   log_sub "Generating Traefik app rules..."
-  for app in "${CFG_SELECTED_APPS[@]}"; do
+  for app in "${CFG_SELECTED_APPS[@]:-}"; do
+    [[ -n "$app" ]] || continue
     local subdomain auth port
     subdomain=$(state_get ".apps[\"$app\"].subdomain")
+    [[ -n "$subdomain" ]] || continue
     auth=$(state_get ".apps[\"$app\"].auth_type")
     port=$(state_get ".apps[\"$app\"].port")
     traefik_gen_rule "$app" "$subdomain" "$auth" "$port"
@@ -1208,45 +1464,24 @@ EOF
     tinyauth_write_compose_service "$compose_out" "$_access_mode"
   fi
 
-  # Include selected apps
-  for app in "${CFG_SELECTED_APPS[@]}"; do
+  # Include selected apps (pre-creating appdata dirs owned by CFG_USER so
+  # non-root containers like Seerr/Jellyfin don't hit EACCES on Docker's
+  # root-owned auto-created bind mounts)
+  for app in "${CFG_SELECTED_APPS[@]:-}"; do
+    [[ -n "$app" ]] || continue
+    ensure_dir "${CFG_DOCKERDIR}/appdata/${app}"
     _include_service_if_exists "$compose_out" "$app"
   done
 
   # Every ${VAR:?} secret the selected apps need, generated once per install
   local -a _snippets=()
   local _app _snip
-  for _app in "${CFG_SELECTED_APPS[@]}"; do
+  for _app in "${CFG_SELECTED_APPS[@]:-}"; do
+    [[ -n "$_app" ]] || continue
     _snip=$(compose_app_snippet_path "$_app" "$CFG_HOSTNAME") && _snippets+=("$_snip")
   done
   if (( ${#_snippets[@]} > 0 )); then
     secrets_ensure_env "${CFG_DOCKERDIR}/.env" "${_snippets[@]}"
-  fi
-
-  # Add newt if pangolin enabled
-  if [[ "${PANGOLIN_ENABLED:-false}" == "true" ]]; then
-    cat >> "$compose_out" <<'EOF'
-
-  ########## PANGOLIN TUNNEL ##########
-  newt:
-    image: fosrl/newt:${NEWT_VERSION_PIN:-1.18.1}
-    container_name: newt
-    restart: unless-stopped
-    cap_add:
-      - NET_ADMIN
-    sysctls:
-      - net.ipv4.conf.all.src_valid_mark=1
-    environment:
-      - PANGOLIN_ENDPOINT=https://${PANGOLIN_HOST}
-      - NEWT_ID=${NEWT_ID}
-      - NEWT_SECRET=${NEWT_SECRET}
-    # default + t3_proxy: Newt reaches app containers by name. Deliberately
-    # NOT on socket_proxy — a tunnel client that the Pangolin server can point
-    # at arbitrary targets must not be able to reach the Docker API.
-    networks:
-      - default
-      - t3_proxy
-EOF
   fi
 
   log_ok "Generated: $compose_out"
@@ -1298,8 +1533,9 @@ _create_secrets() {
     fi
   done
 
-  # Pre-fill Cloudflare token
-  [[ -n "${CFG_CF_TOKEN:-}" ]] && printf '%s' "$CFG_CF_TOKEN" > "${secrets_dir}/cf_dns_api_token"
+  # Pre-fill Cloudflare token & optional Plex claim token
+  [[ -n "${CFG_CF_TOKEN:-}" ]]   && printf '%s' "$CFG_CF_TOKEN"   > "${secrets_dir}/cf_dns_api_token"
+  [[ -n "${CFG_PLEX_CLAIM:-}" ]] && printf '%s' "$CFG_PLEX_CLAIM" > "${secrets_dir}/plex_claim"
 
   # Auth-system specific credential setup
   local _auth_system
@@ -1425,14 +1661,20 @@ _configure_netbird() {
 
 _deploy_stack() {
   echo ""
-  log_sub "Ready to start the stack."
+  log_sub "Ready to pull latest images and start the stack."
   echo ""
   echo -e "  Compose file: ${CYAN}${CFG_COMPOSE_FILE}${RESET}"
   echo -e "  Env file:     ${CYAN}${CFG_DOCKERDIR}/.env${RESET}"
   echo ""
 
-  if ans_prompt_yn "START_STACK" "Start the stack now?" "Y"; then
-    log_sub "Running: docker compose up -d"
+  if ans_prompt_yn "START_STACK" "Pull latest images and start the stack now?" "Y"; then
+    log_sub "Pulling latest container images..."
+    docker compose \
+      --env-file "${CFG_DOCKERDIR}/.env" \
+      -f "$CFG_COMPOSE_FILE" \
+      pull --ignore-pull-failures 2>&1 | tee -a "$LOG_FILE" || true
+
+    log_sub "Starting containers (docker compose up -d)..."
     docker compose \
       --env-file "${CFG_DOCKERDIR}/.env" \
       -f "$CFG_COMPOSE_FILE" \
@@ -1443,16 +1685,35 @@ _deploy_stack() {
       }
     log_ok "Stack started"
 
+    # Verify every container came up running
+    wire_wait_for_stack "$CFG_COMPOSE_FILE" "${CFG_DOCKERDIR}/.env" 30
+
+    # Auto-connect the media stack together (SABnzbd/qBittorrent/Sonarr/Radarr/Lidarr/Prowlarr/Bazarr/Homepage)
+    if [[ "${INSTALL_AUTO_WIRE:-Y}" =~ ^[Yy]$ ]]; then
+      wire_media_stack "$CFG_DOCKERDIR" || log_warn "Auto-wiring finished with warnings — re-run anytime with: ./manage.sh wire"
+    fi
+
     # Summary table
+    local domain lan_ip lan_bind
+    domain=$(state_get '.domain')
+    lan_ip=$(state_get '.server_ip')
+    lan_bind=$(env_get_var "${CFG_DOCKERDIR}/.env" LAN_BIND_IP)
+
     echo ""
     echo -e "${BOLD}Service URLs:${RESET}"
-    printf "  %-20s %-45s\n" "SERVICE" "URL"
-    printf "  %-20s %-45s\n" "-------" "---"
-    for app in "${CFG_SELECTED_APPS[@]}"; do
-      local subdomain domain
+    printf "  %-20s %-42s\n" "SERVICE" "URL"
+    printf "  %-20s %-42s\n" "-------" "---"
+    for app in "${CFG_SELECTED_APPS[@]:-}"; do
+      [[ -n "$app" ]] || continue
+      local subdomain port
       subdomain=$(state_get ".apps[\"$app\"].subdomain")
-      domain=$(state_get '.domain')
-      printf "  %-20s %-45s\n" "$app" "https://${subdomain}.${domain}"
+      [[ -n "$subdomain" ]] || continue
+      port=$(state_get ".apps[\"$app\"].port")
+      if lan_ports_enabled_for "$app" && [[ -n "$port" && "$port" != "0" && -n "$lan_bind" && "$lan_bind" != "127.0.0.1" ]]; then
+        printf "  %-20s %-42s ${DIM}(LAN: http://%s:%s)${RESET}\n" "$app" "https://${subdomain}.${domain}" "$lan_ip" "$port"
+      else
+        printf "  %-20s %-42s\n" "$app" "https://${subdomain}.${domain}"
+      fi
     done
     echo ""
     local _tm="${TUNNEL_METHOD:-$(state_get '.tunnel.method')}"
@@ -1487,7 +1748,7 @@ _deploy_stack() {
   else
     echo ""
     log_info "Skipped. Start manually with:"
-    echo -e "  ${CYAN}docker compose --env-file ${CFG_DOCKERDIR}/.env -f ${CFG_COMPOSE_FILE} up -d${RESET}"
+    echo -e "  ${CYAN}docker compose --env-file ${CFG_DOCKERDIR}/.env -f ${CFG_COMPOSE_FILE} pull && docker compose --env-file ${CFG_DOCKERDIR}/.env -f ${CFG_COMPOSE_FILE} up -d${RESET}"
   fi
 }
 

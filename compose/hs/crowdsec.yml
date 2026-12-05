@@ -4,7 +4,7 @@ services:
   # After deploy run: ./manage.sh security crowdsec-setup
   crowdsec:
     container_name: crowdsec
-    image: crowdsecurity/crowdsec:latest
+    image: crowdsecurity/crowdsec:${CROWDSEC_VERSION_PIN:-v1.8.2}
     security_opt:
       - no-new-privileges:true
     restart: unless-stopped
@@ -25,7 +25,7 @@ services:
   ########## CROWDSEC TRAEFIK BOUNCER ##########
   traefik-bouncer:
     container_name: traefik-bouncer
-    image: fbonalair/traefik-crowdsec-bouncer:latest
+    image: fbonalair/traefik-crowdsec-bouncer:0.5.0
     security_opt:
       - no-new-privileges:true
     restart: unless-stopped

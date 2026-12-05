@@ -3,7 +3,7 @@ services:
   # https://tinyauth.app/
   tinyauth:
     container_name: tinyauth
-    image: ghcr.io/steveiliop56/tinyauth:${TINYAUTH_VERSION_PIN:-v3}
+    image: ghcr.io/steveiliop56/tinyauth:${TINYAUTH_VERSION_PIN:-v3.6.2}
     security_opt:
       - no-new-privileges:true
     restart: unless-stopped

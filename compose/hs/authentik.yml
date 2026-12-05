@@ -2,7 +2,7 @@ services:
   # Authentik - Identity Provider and SSO
   # https://github.com/goauthentik/authentik
   authentik-server:
-    image: ghcr.io/goauthentik/server:${AUTHENTIK_VERSION_PIN:-2026.8.3}  # pinned: security-critical (identity provider)
+    image: ghcr.io/goauthentik/server:${AUTHENTIK_VERSION_PIN:-2026.8.7}  # pinned: security-critical (identity provider)
     container_name: authentik-server
     command: server
     security_opt:
@@ -31,7 +31,7 @@ services:
 
   # Authentik Worker
   authentik-worker:
-    image: ghcr.io/goauthentik/server:${AUTHENTIK_VERSION_PIN:-2026.8.3}  # pinned: security-critical (identity provider)
+    image: ghcr.io/goauthentik/server:${AUTHENTIK_VERSION_PIN:-2026.8.7}  # pinned: security-critical (identity provider)
     container_name: authentik-worker
     command: worker
     security_opt:

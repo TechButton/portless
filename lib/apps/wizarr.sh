@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# App catalog: Wizarr
+APP_NAME="wizarr"
+APP_DESCRIPTION="Invite & onboarding portal for sharing Plex, Jellyfin, and Emby with friends and family"
+APP_CATEGORY="requests"
+APP_PORT_VAR="WIZARR_PORT"
+APP_DEFAULT_HOST_PORT="5690"
+APP_SERVICE_PORT="5690"
+APP_DEFAULT_SUBDOMAIN="invite"
+APP_AUTH="none"
+APP_PROFILES="requests,media,all"
+APP_IMAGE="ghcr.io/wizarrrr/wizarr:latest"
+APP_COMPOSE_FILE="compose/{HOSTNAME}/wizarr.yml"
+APP_APPDATA_DIR="appdata/wizarr"
+APP_REQUIRES_VOLUMES="appdata"
+APP_NOTES="Has built-in auth. Connect to http://plex:32400 or http://jellyfin:8096 during first-run setup."

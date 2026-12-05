@@ -1,8 +1,9 @@
 services:
-  # Seerr - Media Request Management (Overseerr replacement)
+  # Seerr - Media Request Management (Overseerr/Jellyseerr unified successor)
   seerr:
-    image: seerr/seerr:latest
+    image: ghcr.io/seerr-team/seerr:latest
     container_name: seerr
+    init: true
     security_opt:
       - no-new-privileges:true
     restart: unless-stopped
@@ -14,6 +15,5 @@ services:
       - $DOCKERDIR/appdata/seerr:/app/config
     environment:
       TZ: $TZ
-      PUID: $PUID
-      PGID: $PGID
+      LOG_LEVEL: info
     # DOCKER-LABELS-PLACEHOLDER

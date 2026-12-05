@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# App catalog: qBittorrent (VPN-protected)
-APP_NAME="qbittorrent-vpn"
-APP_DESCRIPTION="BitTorrent client routed through Gluetun VPN"
+# App catalog: qBittorrent (direct — no VPN)
+APP_NAME="qbittorrent"
+APP_DESCRIPTION="BitTorrent client (direct — use qbittorrent-vpn for Gluetun VPN routing)"
 APP_CATEGORY="downloads"
 APP_PORT_VAR="QBITTORRENTVPN_PORT"
 APP_DEFAULT_HOST_PORT="8090"

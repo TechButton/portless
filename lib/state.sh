@@ -301,7 +301,7 @@ state_load() {
   STATE_DOMAIN=$(state_get '.domain')
   STATE_SERVER_IP=$(state_get '.server_ip')
   STATE_DOCKERDIR=$(state_get '.dockerdir')
-  STATE_AUTH_METHOD=$(state_get '.auth_method')
+  STATE_AUTH_METHOD=$(state_get '.traefik.auth_system // .auth_method')
   STATE_TUNNEL_METHOD=$(state_get '.tunnel.method')
   STATE_PANGOLIN_ENABLED=$(state_get '.tunnel.pangolin.enabled')
   STATE_PANGOLIN_VPS=$(state_get '.tunnel.pangolin.vps_host')
@@ -347,11 +347,16 @@ state_summary() {
   if [[ -n "$apps" ]]; then
     echo -e "\n  ${BOLD}Installed apps:${RESET}"
     while IFS= read -r app; do
+      [[ -n "$app" ]] || continue
       local domain
       domain=$(state_get ".apps[\"$app\"].domain")
       local pangolin=""
       app_has_pangolin "$app" && pangolin=" [pangolin]"
-      echo -e "    ${GREEN}✓${RESET} ${app} → https://${domain}${pangolin}"
+      if [[ -n "$domain" ]]; then
+        echo -e "    ${GREEN}✓${RESET} ${app} → https://${domain}${pangolin}"
+      else
+        echo -e "    ${GREEN}✓${RESET} ${app} ${DIM}(background service)${RESET}"
+      fi
     done <<< "$apps"
   fi
 }

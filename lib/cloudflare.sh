@@ -190,7 +190,7 @@ cf_configure_tunnel_wildcard() {
   local tunnel_id="${1:-$CF_TUNNEL_ID}"
   local domain="$2"
 
-  log_sub "Configuring tunnel ingress: *.${domain} → Traefik"
+  log_sub "Configuring tunnel ingress: *.${domain} → Traefik (web-tunnel :82)"
 
   local body
   body=$(jq -n \
@@ -200,7 +200,7 @@ cf_configure_tunnel_wildcard() {
         "ingress": [
           {
             "hostname": ("*." + $domain),
-            "service": "http://traefik:80",
+            "service": "http://traefik:82",
             "originRequest": {
               "noTLSVerify": false,
               "httpHostHeader": ""
@@ -420,7 +420,7 @@ cf_wizard_fresh() {
 
   if [[ -n "$existing_id" ]]; then
     log_warn "Tunnel '$tunnel_name' already exists (ID: $existing_id)"
-    if prompt_yn "Reuse this existing tunnel?" "Y"; then
+    if ans_prompt_yn "CF_TUNNEL_REUSE" "Reuse this existing tunnel?" "Y"; then
       CF_TUNNEL_ID="$existing_id"
       cf_get_tunnel_token "$CF_TUNNEL_ID"
     else

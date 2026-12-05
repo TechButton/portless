@@ -1,5 +1,28 @@
 # Changelog
 
+## [1.0.0] — 2026-12-05
+
+First stable release.
+
+### Added
+
+- **Express install wizard** (default): auto-detects system settings, offers
+  ready-made media stack presets (Plex or Jellyfin, with or without VPN
+  torrents, Minimal, Custom). `--advanced` restores every prompt.
+- **Media-stack auto-wiring** (`lib/wire.sh`, `./manage.sh wire`): connects
+  Prowlarr, Sonarr/Radarr/Lidarr, SABnzbd/qBittorrent, FlareSolverr, Bazarr,
+  Recyclarr, Seerr and Homepage widgets; `./manage.sh creds` shows generated keys.
+- **`./manage.sh doctor`**: end-to-end health check (Docker, mounts, perms, TLS, app APIs).
+- **Backup and new-server rollout** (`lib/ops.sh`): `./manage.sh backup`,
+  `./install.sh --from-backup`, `--migrate` for non-portless servers.
+- New apps: Jellystat, Wizarr, Recyclarr, Unpackerr, Kometa, qBittorrent-VPN.
+
+### Changed
+
+- Updated image pins (Traefik, socket-proxy, Authentik, CrowdSec, Newt); several
+  templates now use explicit `:latest`/`:stable` tags.
+- README and getting-started docs updated for the new workflow.
+
 ## [0.8.14] — 2026-10-07
 
 ### ⚠️ Breaking — apps are no longer published on host ports

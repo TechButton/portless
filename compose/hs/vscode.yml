@@ -23,14 +23,5 @@ services:
       # HASHED_PASSWORD: #optional
       # SUDO_PASSWORD: password #optional
       # PROXY_DOMAIN: code-server.my.domain #optional
-    labels:
-      - "traefik.enable=true"
-      # HTTP Routers
-      - "traefik.http.routers.vscode-rtr.entrypoints=websecure-internal,websecure-external"
-      - "traefik.http.routers.vscode-rtr.rule=Host(`code.$DOMAINNAME_1`)"
-      # Middlewares
-      - "traefik.http.routers.vscode-rtr.middlewares=chain-tinyauth@file"
-      # HTTP Services
-      - "traefik.http.routers.vscode-rtr.service=vscode-svc"
-      - "traefik.http.services.vscode-svc.loadbalancer.server.port=8443"
+    # Routed via Traefik file provider (app-vscode.yml) — no duplicate Docker labels
     # DOCKER-LABELS-PLACEHOLDER

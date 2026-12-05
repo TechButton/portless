@@ -2,7 +2,7 @@
 
 An interactive setup wizard and management CLI for a self-hosted media stack. No port forwarding, no exposed home IP, no router changes required.
 
-[![Version](https://img.shields.io/badge/version-0.8.14-blue.svg)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-1.0.0-blue.svg)](CHANGELOG.md)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![Buy Me a Coffee](https://img.shields.io/badge/Buy%20Me%20a%20Coffee-support-yellow?logo=buy-me-a-coffee)](https://buymeacoffee.com/techbutton)
 
@@ -25,9 +25,9 @@ chmod +x install.sh manage.sh
 ./install.sh
 ```
 
-The wizard is fully interactive. It detects your OS, offers to install Docker if missing, and steps you through everything one question at a time.
+The Express wizard auto-detects your system settings, lets you pick a ready-made media stack preset (Plex or Jellyfin + *Arr + SABnzbd/qBittorrent-VPN + FlareSolverr + Unpackerr + Recyclarr + Seerr + Dozzle + Watchtower + Homepage), pulls the latest images, verifies every container is online, and automatically connects the media stack together (Prowlarr ↔ Sonarr/Radarr/Lidarr + FlareSolverr, download clients, root folders, Bazarr, Recyclarr TRaSH profiles, and Homepage widgets).
 
-For a TUI experience run `./gui.sh` instead. For unattended installs, copy `portless-answers.sh.example` to `portless-answers.sh`, fill it in, and pass it to the installer.
+Pass `--advanced` for every optional prompt, `--from-backup <archive | user@host:/path>` to roll out a backup onto a new server, `--migrate` to import a non-portless server, `./gui.sh` for the whiptail TUI, or `--answers portless-answers.sh` for fully unattended installs (see `portless-answers.sh.example`).
 
 ---
 
@@ -199,14 +199,14 @@ Before switching to production certs, the installer runs a **staging certificate
 | Core | Traefik, Socket Proxy, TinyAuth |
 | Security | CrowdSec (optional) |
 | Media | Plex, Jellyfin, Emby |
-| *Arr | Sonarr, Radarr, Lidarr, Bazarr, Prowlarr |
+| *Arr | Sonarr, Radarr, Lidarr, Bazarr, Prowlarr, Recyclarr, FlareSolverr, Cleanuparr |
 | Books / Comics | Kavita, Komga, Calibre-Web, Mylar3 |
 | Music | Navidrome |
 | Audiobooks | Audiobookshelf, Readmeabook |
-| Downloads | SABnzbd, qBittorrent+VPN (Gluetun) |
-| Management | Portainer, VS Code, Dozzle, WUD, Uptime Kuma, IT-Tools, Glances |
-| Requests | Jellyseerr (Seerr), Overseerr |
-| Media Tools | Kometa, Maintainerr, Notifiarr, Tautulli |
+| Downloads | SABnzbd, qBittorrent+VPN (Gluetun), Unpackerr |
+| Management | Homepage, Dozzle, Portainer, Watchtower, VS Code, WUD, Uptime Kuma, IT-Tools, Glances |
+| Requests & Invites | Seerr, Wizarr |
+| Media Tools | Tautulli, Jellystat, Kometa, Maintainerr, Notifiarr |
 | Other | Stirling PDF, and 90+ more optional apps |
 
 ---
@@ -215,13 +215,24 @@ Before switching to production certs, the installer runs a **staging certificate
 
 ```bash
 # Apps
-./manage.sh add jellyfin            # Add an app
+./manage.sh add jellyfin            # Add an app (pulls latest & wires media apps)
 ./manage.sh remove jellyfin         # Stop and remove
 ./manage.sh update                  # Pull latest images and restart all
 ./manage.sh update radarr           # Update one app
 ./manage.sh status                  # Running containers + URLs
+./manage.sh doctor                  # Health check (Docker, mounts, perms, TLS, live app APIs)
 ./manage.sh logs sonarr             # Tail container logs
+./manage.sh wire                    # Auto-connect media stack (Prowlarr/Arr/SAB/qBit/Bazarr/Recyclarr/Seerr/Homepage)
+./manage.sh creds                   # Show generated API keys, passwords & internal URLs
 ./manage.sh regen                   # Regenerate compose + Traefik rules from state
+
+# Backup & new-server rollout (works on Portless AND existing Docker stacks)
+./manage.sh backup                        # Create portable rollout archive (mode 600, incl. /etc/fstab shares)
+./manage.sh backup --stop --lean          # Cold SQLite snapshot, skipping regenerable Plex/Arr artwork & caches
+./manage.sh backup --from-dir /opt/media --lean  # Read-only backup from a non-Portless Docker media server
+./install.sh --from-backup <file>         # Roll out onto a new server (restores shares, paths, tunnel & apps)
+./install.sh --from-backup <file> --no-tunnel    # Safe staging rollout (skips live tunnel cutover)
+./manage.sh restore <file>                # Alias for rolling out a backup archive
 
 # Direct access (apps are only reachable through Traefik by default)
 ./manage.sh lan-ports               # Which apps are published on host ports
@@ -268,6 +279,8 @@ portless/
 │   ├── tailscale.sh              # Tailscale VPN
 │   ├── headscale.sh              # Headscale (self-hosted Tailscale)
 │   ├── netbird.sh                # Netbird WireGuard mesh
+│   ├── wire.sh                   # Post-deploy health checks & media stack auto-wiring
+│   ├── ops.sh                    # Doctor health checks, portable backups, new-server rollout
 │   └── apps/                     # Per-app catalog
 │       ├── crowdsec.sh
 │       ├── tinyauth.sh

@@ -11,6 +11,7 @@ services:
     restart: unless-stopped
     profiles: ["downloads", "all"]
     networks:
+      - default
       - t3_proxy
     ports:
       #lan-port: "$QBITTORRENTVPN_PORT:8080"  # not published; opt in with: ./manage.sh lan-ports on <app>
@@ -25,11 +26,5 @@ services:
       PUID: $PUID
       PGID: $PGID
       WEBUI_PORT: 8080
-    labels:
-      - "traefik.enable=true"
-      - "traefik.http.routers.qbittorrent-rtr.entrypoints=websecure-internal"
-      - "traefik.http.routers.qbittorrent-rtr.rule=Host(`torrents.$DOMAINNAME_1`)"
-      - "traefik.http.routers.qbittorrent-rtr.middlewares=chain-tinyauth@file"
-      - "traefik.http.routers.qbittorrent-rtr.service=qbittorrent-svc"
-      - "traefik.http.services.qbittorrent-svc.loadbalancer.server.port=8080"
+    # Routed via Traefik file provider (app-qbittorrent.yml) — no duplicate Docker labels
     # DOCKER-LABELS-PLACEHOLDER

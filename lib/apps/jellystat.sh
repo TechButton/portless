@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# App catalog: Jellystat
+APP_NAME="jellystat"
+APP_DESCRIPTION="Jellyfin statistics, watch history, and activity dashboard (Tautulli equivalent for Jellyfin)"
+APP_CATEGORY="media"
+APP_PORT_VAR="JELLYSTAT_PORT"
+APP_DEFAULT_HOST_PORT="3005"
+APP_SERVICE_PORT="3000"
+APP_DEFAULT_SUBDOMAIN="jellystat"
+APP_AUTH="none"
+APP_PROFILES="media,all"
+APP_IMAGE="cyfershepard/jellystat:latest"
+APP_COMPOSE_FILE="compose/{HOSTNAME}/jellystat.yml"
+APP_APPDATA_DIR="appdata/jellystat"
+APP_REQUIRES_VOLUMES="appdata"
+APP_NOTES="Includes its own PostgreSQL sidecar with auto-generated secrets. Point it at http://jellyfin:8096 during setup."

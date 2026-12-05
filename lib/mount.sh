@@ -336,23 +336,23 @@ setup_data_dir() {
   log_warn "$base does not exist or is not writable"
   log_blank
 
-  prompt_select "How would you like to set up ${BOLD}${base}${RESET}?" \
+  ans_prompt_select "DATA_SETUP" "How would you like to set up ${BOLD}${base}${RESET}?" \
     "Create locally (sudo mkdir + chown)" \
     "Mount an NFS share" \
     "Mount an SMB/CIFS share" \
     "Skip — I will set it up manually"
 
   case "$REPLY" in
-    "Create locally (sudo mkdir + chown)")
+    "Create locally"*)
       _mount_sudo_create "$base" "$user"
       ;;
-    "Mount an NFS share")
+    "Mount an NFS"*)
       _mount_nfs "$base" "$user"
       ;;
-    "Mount an SMB/CIFS share")
+    "Mount an SMB"*)
       _mount_smb "$base" "$user" "$dockerdir"
       ;;
-    "Skip — I will set it up manually")
+    Skip*)
       log_warn "Skipping data directory setup."
       log_warn "Create ${base} and ensure ${user} has write access before starting containers."
       return 1

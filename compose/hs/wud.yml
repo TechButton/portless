@@ -1,7 +1,7 @@
 services:
   # WUD (What's Up Docker) - Docker Image Update Notification
   wud:
-    image: fmartinou/whats-up-docker
+    image: getwud/wud:latest
     container_name: wud
     security_opt:
       - no-new-privileges:true

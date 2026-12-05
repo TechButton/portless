@@ -1,7 +1,7 @@
 services:
   # Docker Socket Proxy - Security Enhanced Proxy for Docker Socket
   socket-proxy:
-    image: lscr.io/linuxserver/socket-proxy:${SOCKET_PROXY_VERSION_PIN:-3.4.6}  # pinned: security-critical
+    image: lscr.io/linuxserver/socket-proxy:${SOCKET_PROXY_VERSION_PIN:-3.4.8}  # pinned: security-critical
     container_name: socket-proxy
     security_opt:
       - no-new-privileges:true

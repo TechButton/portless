@@ -13,7 +13,6 @@ services:
     #lan-port: "$DOZZLE_PORT:8080"  # not published; opt in with: ./manage.sh lan-ports on <app>
     environment:
       - DOZZLE_LEVEL=info
-      - DOZZLE_TAILSIZE=300
       - DOZZLE_FILTER="status=running"
       # - DOZZLE_FILTER="label=log_me" # limits logs displayed to containers with this label
       - DOCKER_HOST

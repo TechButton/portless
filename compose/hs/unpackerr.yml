@@ -1,0 +1,27 @@
+services:
+  # Unpackerr - Automatic archive extraction for Sonarr, Radarr & Lidarr
+  # https://unpackerr.zip/
+  unpackerr:
+    image: golift/unpackerr:latest
+    container_name: unpackerr
+    user: "${PUID}:${PGID}"
+    security_opt:
+      - no-new-privileges:true
+    restart: unless-stopped
+    profiles: ["downloads", "arr", "all"]
+    networks:
+      - default
+    volumes:
+      - $DOWNLOADSDIR:/data/downloads
+    environment:
+      TZ: $TZ
+      UN_SONARR_0_URL: http://sonarr:8989
+      UN_SONARR_0_API_KEY: ${SONARR_API_KEY:-}
+      UN_SONARR_0_PATHS_0: /data/downloads
+      UN_RADARR_0_URL: http://radarr:7878
+      UN_RADARR_0_API_KEY: ${RADARR_API_KEY:-}
+      UN_RADARR_0_PATHS_0: /data/downloads
+      UN_LIDARR_0_URL: http://lidarr:8686
+      UN_LIDARR_0_API_KEY: ${LIDARR_API_KEY:-}
+      UN_LIDARR_0_PATHS_0: /data/downloads
+    # DOCKER-LABELS-PLACEHOLDER

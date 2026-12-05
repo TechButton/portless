@@ -1,0 +1,21 @@
+services:
+  # Wizarr - Invite & Onboarding Portal for Plex, Jellyfin, and Emby
+  # https://github.com/wizarrrr/wizarr
+  wizarr:
+    image: ghcr.io/wizarrrr/wizarr:latest
+    container_name: wizarr
+    security_opt:
+      - no-new-privileges:true
+    restart: unless-stopped
+    profiles: ["requests", "media", "all"]
+    networks:
+      - default
+    #lan-port: "$WIZARR_PORT:5690"  # not published; opt in with: ./manage.sh lan-ports on <app>
+    volumes:
+      - $DOCKERDIR/appdata/wizarr:/data
+    environment:
+      TZ: $TZ
+      PUID: $PUID
+      PGID: $PGID
+      DISABLE_BUILTIN_AUTH: "false"
+    # DOCKER-LABELS-PLACEHOLDER

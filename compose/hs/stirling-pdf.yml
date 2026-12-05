@@ -1,7 +1,7 @@
 services:
   # Stirling PDF - Self-hosted PDF Manipulation
   stirling-pdf:
-    image: stirlingtools/stirling-pdf:latest
+    image: docker.stirlingpdf.com/stirlingtools/stirling-pdf:latest
     container_name: stirling-pdf
     security_opt:
       - no-new-privileges:true

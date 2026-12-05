@@ -139,7 +139,7 @@ prompt_select() {
   local choice
   while true; do
     echo -ne "Enter choice [1-${#options[@]}]: "
-    read -r choice
+    read -r choice || die "Input closed (EOF) while waiting for selection: ${prompt}"
     if [[ "$choice" =~ ^[0-9]+$ ]] && (( choice >= 1 && choice <= ${#options[@]} )); then
       REPLY="${options[$((choice - 1))]}"
       return 0

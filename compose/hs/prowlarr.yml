@@ -1,7 +1,7 @@
 services:
   # Prowlarr - Index Manager
   prowlarr:
-    image: ghcr.io/linuxserver/prowlarr:develop
+    image: lscr.io/linuxserver/prowlarr:latest
     container_name: prowlarr
     security_opt:
       - no-new-privileges:true

@@ -21,6 +21,9 @@ source "${SCRIPT_DIR}/lib/cloudflare.sh"
 source "${SCRIPT_DIR}/lib/tailscale.sh"
 source "${SCRIPT_DIR}/lib/headscale.sh"
 source "${SCRIPT_DIR}/lib/netbird.sh"
+source "${SCRIPT_DIR}/lib/mount.sh"
+source "${SCRIPT_DIR}/lib/wire.sh"
+source "${SCRIPT_DIR}/lib/ops.sh"
 
 # ─── Resolve state file ───────────────────────────────────────────────────────
 
@@ -106,80 +109,114 @@ cmd_add() {
   log_step "Adding: $app"
 
   # Load app catalog
+  APP_DEFAULT_SUBDOMAIN=""
+  APP_DEFAULT_HOST_PORT=""
+  APP_SERVICE_PORT=""
+  APP_AUTH="none"
   # shellcheck source=/dev/null
   source "$catalog"
 
-  # Ask for subdomain customization
-  prompt_input "Subdomain for $app" "$APP_DEFAULT_SUBDOMAIN"
-  local subdomain="$REPLY"
-  [[ "$subdomain" =~ ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$ ]] \
-    || die "Subdomain must be a valid DNS label (lowercase letters, digits, hyphens): $subdomain"
-
-  # Since 0.8.14 the app is reached through Traefik by container name; the
-  # host port only matters for host-network apps and `./manage.sh lan-ports`.
-  prompt_input "Host port for $app (direct LAN access only — see ./manage.sh lan-ports)" "$APP_DEFAULT_HOST_PORT"
-  local port="$REPLY"
-  validate_port "$port" || die "Invalid port: $port"
+  local subdomain="" port="${APP_DEFAULT_HOST_PORT:-0}"
+  if [[ -n "$APP_DEFAULT_SUBDOMAIN" ]]; then
+    # Ask for subdomain customization
+    prompt_input "Subdomain for $app" "$APP_DEFAULT_SUBDOMAIN"
+    subdomain="$REPLY"
+    [[ "$subdomain" =~ ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$ ]] \
+      || die "Subdomain must be a valid DNS label (lowercase letters, digits, hyphens): $subdomain"
+  fi
+  [[ "$port" =~ ^[0-9]+$ ]] || port="0"
 
   local domain
   domain=$(state_get '.domain')
 
   # NOTE: state is deliberately NOT marked "installed" yet — that happens at
   # the end, only once the compose/Traefik/Pangolin steps below have actually
-  # succeeded. Marking it here first meant a failure in any of those steps
-  # (which `die` aborts the whole script on) left state saying the app was
-  # installed when nothing had actually been set up, and a retry would then
-  # refuse to finish setup because `app_is_installed` only checks state.
+  # succeeded.
 
   # Copy compose snippet if available
-  local hostname
+  local hostname dockerdir src
   hostname=$(state_get '.hostname')
-  local dockerdir
   dockerdir=$(state_get '.dockerdir')
-  local src
   if src=$(compose_app_snippet_path "$app" "$hostname"); then
     local compose_file
     compose_file=$(_compose_file)
+    # Pre-create user-owned appdata dir so non-root images (e.g. Seerr) don't
+    # hit EACCES on root-owned bind-mount dirs auto-created by Docker.
+    ensure_dir "${dockerdir}/appdata/${app}"
     log_sub "Adding $app service to compose file..."
-    # Idempotent (a retry after a failed add no longer appends a duplicate
-    # service), strips profiles:, honours ./manage.sh lan-ports opt-ins.
     compose_append_app_snippet "$compose_file" "$app" "$hostname"
-    # Generate any ${VAR:?} secrets this app needs (DB passwords, secret keys)
     secrets_ensure_env "$(_env_file)" "$src"
+    if [[ -n "${APP_PORT_VAR:-}" && -n "${APP_DEFAULT_HOST_PORT:-}" ]]; then
+      if ! grep -q "^${APP_PORT_VAR}=" "$(_env_file)" 2>/dev/null; then
+        printf '%s=%s\n' "$APP_PORT_VAR" "$APP_DEFAULT_HOST_PORT" >> "$(_env_file)"
+      fi
+    fi
     log_ok "Added $app to $compose_file"
   else
     log_warn "No compose snippet found for '$app' under compose/"
     log_warn "You'll need to add the service manually to $(_compose_file)"
   fi
 
-  # Generate Traefik rule
-  traefik_gen_rule "$app" "$subdomain" "$APP_AUTH" "$port"
+  # Generate Traefik rule (skipped automatically for background/no-UI apps)
+  if [[ -n "$subdomain" ]]; then
+    traefik_gen_rule "$app" "$subdomain" "$APP_AUTH" "$port"
 
-  # Expose via Pangolin (always on if configured)
-  local pangolin_enabled
-  pangolin_enabled=$(state_get '.pangolin.enabled')
-  if [[ "$pangolin_enabled" == "true" ]]; then
-    _pangolin_add_single "$app" "$subdomain" "$port" "${APP_SERVICE_PORT:-$port}"
-  else
-    log_info "Pangolin not configured — $app is LAN-only."
-    log_info "Add remote access later with: ./manage.sh pangolin add $app"
+    # Expose via active remote access method
+    local tunnel_method pangolin_enabled
+    tunnel_method=$(state_get '.tunnel.method // "none"')
+    pangolin_enabled=$(state_get '.tunnel.pangolin.enabled // false')
+    if [[ "$tunnel_method" == "pangolin" || "$pangolin_enabled" == "true" ]]; then
+      _pangolin_add_single "$app" "$subdomain" "$port" "${APP_SERVICE_PORT:-$port}"
+    elif [[ "$tunnel_method" == "cloudflare" ]]; then
+      log_ok "Cloudflare Tunnel wildcard active — https://${subdomain}.${domain} is routed automatically"
+    elif [[ "$tunnel_method" == "none" || -z "$tunnel_method" ]]; then
+      log_info "No tunnel configured — $app is LAN-only (add remote access: ./manage.sh tunnel setup)"
+    fi
   fi
 
-  # Now that compose/Traefik/Pangolin setup has succeeded, record the app as
-  # installed (see note above cmd_add's compose-snippet step for why this is
-  # deliberately last, not first).
-  app_state_set_installed "$app" "$port" "$subdomain"
+  # Record app as installed now that compose/Traefik/tunnel setup succeeded
+  if [[ -n "$subdomain" ]]; then
+    app_state_set_installed "$app" "$port" "$subdomain"
+  else
+    state_set "
+      .apps[$(_jq_arg "$app")].installed = true |
+      .apps[$(_jq_arg "$app")].port = 0 |
+      .apps[$(_jq_arg "$app")].subdomain = \"\" |
+      .apps[$(_jq_arg "$app")].domain = \"\"
+    "
+  fi
   state_set ".apps[$(_jq_arg "$app")].auth_type = $(_jq_arg "${APP_AUTH}")"
 
-  # Start the new service
-  if prompt_yn "Start $app now?" "Y"; then
+  # Pull latest image & start the new service
+  if prompt_yn "Pull latest image and start $app now?" "Y"; then
+    local -a start_svcs=("$app")
+    case "$app" in
+      qbittorrent-vpn) start_svcs=("gluetun" "$app") ;;
+      jellystat)       start_svcs=("jellystat-db" "$app") ;;
+      watchtower)      start_svcs=("socket-proxy-rw" "$app") ;;
+    esac
     docker compose \
       --env-file "$(_env_file)" \
       -f "$(_compose_file)" \
-      up -d --no-deps "$app" 2>&1 || log_warn "Could not start $app automatically"
+      pull "${start_svcs[@]}" 2>&1 | tail -5 || true
+    docker compose \
+      --env-file "$(_env_file)" \
+      -f "$(_compose_file)" \
+      up -d "${start_svcs[@]}" 2>&1 || log_warn "Could not start $app automatically"
+
+    # Auto-wire media stack integrations when adding a media-stack app
+    case "$app" in
+      sonarr|radarr|lidarr|prowlarr|bazarr|sabnzbd|qbittorrent|qbittorrent-vpn|flaresolverr|recyclarr|seerr|homepage|jellystat|wizarr|dozzle|cleanuparr)
+        wire_media_stack "$dockerdir" || true
+        ;;
+    esac
   fi
 
-  log_ok "$app added successfully → https://${subdomain}.${domain}"
+  if [[ -n "$subdomain" ]]; then
+    log_ok "$app added successfully → https://${subdomain}.${domain}"
+  else
+    log_ok "$app added successfully (background service)"
+  fi
 }
 
 cmd_remove() {
@@ -480,15 +517,15 @@ _cmd_pangolin_setup() {
   log_step "Pangolin Setup"
 
   local already_enabled
-  already_enabled=$(state_get '.pangolin.enabled')
+  already_enabled=$(state_get '.tunnel.pangolin.enabled')
   if [[ "$already_enabled" == "true" ]]; then
     log_warn "Pangolin is already configured."
     echo ""
     echo -e "  ${BOLD}Current Pangolin config:${RESET}"
-    echo -e "  VPS:     $(state_get '.pangolin.vps_host')"
-    echo -e "  Domain:  $(state_get '.pangolin.domain')"
-    echo -e "  Org ID:  $(state_get '.pangolin.org_id')"
-    echo -e "  Site ID: $(state_get '.pangolin.site_id')"
+    echo -e "  VPS:     $(state_get '.tunnel.pangolin.vps_host')"
+    echo -e "  Domain:  $(state_get '.tunnel.pangolin.domain')"
+    echo -e "  Org ID:  $(state_get '.tunnel.pangolin.org_id')"
+    echo -e "  Site ID: $(state_get '.tunnel.pangolin.site_id')"
     echo ""
     if ! prompt_yn "Reconfigure?" "N"; then
       return 0
@@ -517,15 +554,16 @@ EOF
     pangolin_wizard_existing
     [[ "${PANGOLIN_SITE_ID:-0}" =~ ^[0-9]+$ ]] || die "PANGOLIN_SITE_ID must be numeric: ${PANGOLIN_SITE_ID:-0}"
     state_set "
-      .pangolin.enabled = true |
-      .pangolin.vps_host = $(_jq_arg "${PANGOLIN_VPS_HOST:-}") |
-      .pangolin.org_id = $(_jq_arg "${PANGOLIN_ORG_ID:-}") |
-      .pangolin.site_id = ${PANGOLIN_SITE_ID:-0} |
-      .pangolin.newt_id = $(_jq_arg "${NEWT_ID:-}") |
-      .pangolin.newt_secret = $(_jq_arg "${NEWT_SECRET:-}") |
-      .pangolin.ssh_user = $(_jq_arg "${PANGOLIN_SSH_USER:-root}") |
-      .pangolin.ssh_auth = $(_jq_arg "${PANGOLIN_SSH_AUTH:-key}") |
-      .pangolin.ssh_key = $(_jq_arg "${PANGOLIN_SSH_KEY:-}")
+      .tunnel.method = \"pangolin\" |
+      .tunnel.pangolin.enabled = true |
+      .tunnel.pangolin.vps_host = $(_jq_arg "${PANGOLIN_VPS_HOST:-}") |
+      .tunnel.pangolin.org_id = $(_jq_arg "${PANGOLIN_ORG_ID:-}") |
+      .tunnel.pangolin.site_id = ${PANGOLIN_SITE_ID:-0} |
+      .tunnel.pangolin.newt_id = $(_jq_arg "${NEWT_ID:-}") |
+      .tunnel.pangolin.newt_secret = $(_jq_arg "${NEWT_SECRET:-}") |
+      .tunnel.pangolin.ssh_user = $(_jq_arg "${PANGOLIN_SSH_USER:-root}") |
+      .tunnel.pangolin.ssh_auth = $(_jq_arg "${PANGOLIN_SSH_AUTH:-key}") |
+      .tunnel.pangolin.ssh_key = $(_jq_arg "${PANGOLIN_SSH_KEY:-}")
     "
   fi
 
@@ -540,10 +578,10 @@ EOF
   compose_file="${dockerdir}/docker-compose-${hostname}.yml"
 
   local newt_id newt_secret pangolin_endpoint
-  newt_id=$(state_get '.pangolin.newt_id')
-  newt_secret=$(state_get '.pangolin.newt_secret')
-  pangolin_endpoint=$(state_get '.pangolin.domain')
-  [[ -n "$pangolin_endpoint" ]] || pangolin_endpoint=$(state_get '.pangolin.vps_host')
+  newt_id=$(state_get '.tunnel.pangolin.newt_id')
+  newt_secret=$(state_get '.tunnel.pangolin.newt_secret')
+  pangolin_endpoint=$(state_get '.tunnel.pangolin.domain')
+  [[ -n "$pangolin_endpoint" ]] || pangolin_endpoint=$(state_get '.tunnel.pangolin.vps_host')
 
   if [[ -n "$newt_id" && -n "$newt_secret" && -f "$compose_file" ]]; then
     pangolin_setup_newt "$newt_id" "$newt_secret" "$pangolin_endpoint" "$compose_file"
@@ -1051,7 +1089,12 @@ ${BOLD}COMMANDS:${RESET}
   ${CYAN}remove <app>${RESET}                Stop and remove an app
   ${CYAN}update [app]${RESET}                Pull latest images and restart (all or one)
   ${CYAN}status${RESET}                      Show running containers + URLs
+  ${CYAN}doctor${RESET}                      Full health check (containers, disk, mounts, TLS, live app APIs)
   ${CYAN}logs <app>${RESET}                  Tail container logs
+  ${CYAN}wire${RESET}                        Auto-connect media apps (Prowlarr/Arr/SAB/qBit/FlareSolverr/Recyclarr/Bazarr/Seerr/Homepage)
+  ${CYAN}creds${RESET}                       Show generated API keys, passwords, and internal Docker URLs
+  ${CYAN}backup [file] [--stop] [--lean] [--from-dir <dir>]${RESET}  Create a portable rollout backup (.tar.gz, mode 600)
+  ${CYAN}restore <file|user@host:f> [--no-tunnel] [--no-mounts]${RESET} Roll out / restore a server from a backup archive
   ${CYAN}regen${RESET}                       Regenerate compose + Traefik rules from state
 
   ${CYAN}lan-ports${RESET}                   Show which apps are published on host ports
@@ -1104,6 +1147,18 @@ EOF
 
 # ─── Main dispatcher ──────────────────────────────────────────────────────────
 
+# Commands that don't require an existing .portless-state.json
+case "${1:-}" in
+  restore)         shift; ops_rollout_from_backup "$@"; exit 0 ;;
+  backup)
+    if [[ " $* " == *" --from-dir"* ]]; then
+      shift; ops_backup "" "$@"; exit 0
+    fi
+    ;;
+  help|--help|-h)  cmd_help; exit 0 ;;
+  version|--version|-V) echo "portless v${PORTLESS_VERSION}"; exit 0 ;;
+esac
+
 _load_state
 
 case "${1:-help}" in
@@ -1111,7 +1166,11 @@ case "${1:-help}" in
   remove|rm)   shift; cmd_remove "$@" ;;
   update)      shift; cmd_update "$@" ;;
   status|ps)   cmd_status ;;
+  doctor|check) ops_doctor "$(state_get '.dockerdir')" ;;
   logs)        shift; cmd_logs "$@" ;;
+  wire|connect) wire_media_stack "$(state_get '.dockerdir')" ;;
+  creds|keys)  wire_show_creds "$(state_get '.dockerdir')" ;;
+  backup)      shift; ops_backup "$(state_get '.dockerdir')" "$@" ;;
   regen)       cmd_regen ;;
   lan-ports)   shift; cmd_lan_ports "$@" ;;
   tunnel)      shift; cmd_tunnel "$@" ;;

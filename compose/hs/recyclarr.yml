@@ -1,0 +1,20 @@
+services:
+  # Recyclarr - Automatic TRaSH Guides sync for Sonarr & Radarr (v8)
+  # https://recyclarr.dev/
+  recyclarr:
+    image: ghcr.io/recyclarr/recyclarr:8
+    container_name: recyclarr
+    user: "${PUID}:${PGID}"
+    security_opt:
+      - no-new-privileges:true
+    restart: unless-stopped
+    profiles: ["arr", "all"]
+    networks:
+      - default
+    volumes:
+      - $DOCKERDIR/appdata/recyclarr:/config
+    environment:
+      TZ: $TZ
+      RECYCLARR_CONFIG_DIR: /config
+      CRON_SCHEDULE: "@daily"
+    # DOCKER-LABELS-PLACEHOLDER

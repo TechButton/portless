@@ -2,7 +2,7 @@ services:
   # Traefik 3 - Reverse Proxy
   traefik:
     container_name: traefik
-    image: traefik:${TRAEFIK_VERSION_PIN:-v3.7.14}  # pinned: security-critical
+    image: traefik:${TRAEFIK_VERSION_PIN:-v3.8.0}  # pinned: security-critical
     security_opt:
       - no-new-privileges:true
     restart: unless-stopped

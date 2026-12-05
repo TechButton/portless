@@ -109,16 +109,14 @@ _post_install_docker() {
   sudo systemctl enable docker --now
 
   # Add current user to docker group
-  if ! groups | grep -q docker; then
+  if ! groups | grep -qw docker; then
     sudo usermod -aG docker "$USER"
-    log_warn "Added $USER to the 'docker' group."
-    log_warn "You must log out and back in (or run 'newgrp docker') for this to take effect."
-    log_warn "After re-login, re-run this installer."
+    log_info "Added $USER to the 'docker' group (activating automatically...)"
     export DOCKER_GROUP_ADDED=1
   fi
 
-  # Verify
-  if docker_running; then
+  # Verify daemon (use systemctl when docker group isn't active in this shell yet)
+  if docker_running || sudo systemctl is-active --quiet docker 2>/dev/null; then
     log_ok "Docker daemon is running"
   else
     log_warn "Docker was installed but the daemon isn't running yet."
@@ -314,6 +312,15 @@ compose_append_app_snippet() {
     return 1
   fi
 
+  # Auto-include required companion services (e.g. qbittorrent-vpn → gluetun)
+  # before appending the dependent service so `docker compose up` never fails
+  # with an undefined depends_on / network_mode: service:<dep> reference.
+  case "$app" in
+    qbittorrent-vpn)
+      compose_append_app_snippet "$compose_file" "gluetun" "$hostname" || true
+      ;;
+  esac
+
   local cn
   cn=$(awk '/^[[:space:]]+container_name:/ { v=$2; gsub(/["\047]/, "", v); print v; exit }' "$src")
   if [[ -n "$cn" && -f "$compose_file" ]] \
@@ -325,14 +332,32 @@ compose_append_app_snippet() {
   local lan=0
   lan_ports_enabled_for "$app" && lan=1
 
+  # Only pass through /dev/dri (Intel/AMD GPU hardware transcoding) when the
+  # device actually exists on this host — otherwise `docker compose up` aborts
+  # on headless servers / VMs without GPU passthrough.
+  local has_dri=0
+  if [[ -e /dev/dri || "${PORTLESS_FORCE_DRI:-0}" == "1" ]]; then
+    has_dri=1
+  elif grep -q '/dev/dri' "$src" 2>/dev/null; then
+    log_sub "  ${app}: /dev/dri not present on host — omitting GPU transcode device (re-run ./manage.sh regen if you add a GPU)"
+  fi
+
   {
     echo ""
     echo "  ########## ${app^^} ##########"
-    awk -v lan="$lan" '
+    awk -v lan="$lan" -v has_dri="$has_dri" '
       /^services:/            { next }
       /^[^[:space:]#]/        { top=1 }      # snippet-level volumes:/networks: (hoisted by the header)
       top                     { next }
       /^[[:space:]]*profiles:/ { next }
+      has_dri == 0 && /^[[:space:]]+devices:[[:space:]]*(#.*)?$/ {
+        dev_hdr = $0; in_dev = 1; next
+      }
+      in_dev == 1 {
+        if ($0 ~ /^[[:space:]]+-[[:space:]]+.*\/dev\/dri/) { next }
+        if ($0 ~ /^[[:space:]]+-/) { print dev_hdr; in_dev = 0 }
+        else { in_dev = 0 }
+      }
       /^[[:space:]]*#lan-port:/ {
         if (lan != 1) { print; next }
         line = $0

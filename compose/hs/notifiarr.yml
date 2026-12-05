@@ -1,7 +1,7 @@
 services:
   # Notifiarr - Client for Notifiarr.com notification hub
   notifiarr:
-    image: golift/notifiarr
+    image: golift/notifiarr:stable
     container_name: notifiarr
     security_opt:
       - no-new-privileges:true

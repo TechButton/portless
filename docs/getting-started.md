@@ -19,14 +19,14 @@ chmod +x install.sh manage.sh
 
 ## What the wizard does
 
-The installer runs through six phases and asks questions as it goes:
+By default `./install.sh` runs in **Express mode** so you can go from a blank Linux box to a connected media server in just a few prompts (pass `--advanced` for every optional setting, or `--migrate` to import an existing server):
 
-1. **System check** — confirms Docker is installed (offers to install if missing), checks for jq, curl, git
-2. **Basic config** — hostname, Linux user, timezone (auto-detected), Docker directory, media/data directory
-3. **Domain & network** — your domain, Cloudflare API token, server LAN IP, Traefik access mode (local vs hybrid), authentication layer (TinyAuth / Basic Auth / None)
-4. **App selection** — pick what to run from a categorized checklist
-5. **Remote access** — choose how to reach services from outside your home network
-6. **Generate & deploy** — writes your `.env`, middleware chain files, and `docker-compose-<hostname>.yml`, runs a staging cert test, then starts everything
+1. **System check** — confirms Docker is installed (offers to install if missing), checks for `jq`, `curl`, `git`
+2. **Basic config** — auto-detects hostname, user, PUID/PGID, timezone, `~/docker`, `/mnt/data`, and downloads dir and confirms them on one screen
+3. **Domain & auth** — your domain, Cloudflare API token (verified & reused automatically for tunnels/DNS), and authentication layer (TinyAuth / Basic Auth / None)
+4. **Media stack preset** — pick a complete media stack in one keypress (Plex or Jellyfin full stack, with or without VPN torrents, Minimal, or Custom)
+5. **Remote access** — choose how to reach services from outside your home network (Cloudflare Tunnel, Pangolin, Tailscale, Headscale, Netbird, or LAN-only with optional direct LAN ports)
+6. **Pull, deploy & auto-wire** — writes `.env`, Traefik chains/rules, and `docker-compose-<hostname>.yml`, pulls the latest container images, verifies every container came up running, and automatically connects the media stack together (SABnzbd/qBittorrent, Sonarr/Radarr/Lidarr root folders & download clients, Prowlarr fullSync, Bazarr, Seerr, and Homepage dashboard widgets)
 
 ### Media directory setup (Phase 2)
 
@@ -234,14 +234,43 @@ With Tailscale or Netbird, services are accessible via your device's VPN IP or h
 ## Day-to-day
 
 ```bash
-./manage.sh add jellyfin            # Add an app post-install
+./manage.sh add jellyfin            # Add an app post-install (pulls latest & wires media apps)
 ./manage.sh status                  # Show containers and their URLs
+./manage.sh doctor                  # Run end-to-end health check (Docker, disk, mounts, TLS, APIs)
+./manage.sh wire                    # Re-run automatic media-stack wiring (incl. Recyclarr & FlareSolverr)
+./manage.sh creds                   # Show generated API keys, passwords, and internal Docker URLs
 ./manage.sh update                  # Pull new images and restart
 ./manage.sh logs radarr             # Follow logs for one container
+./manage.sh backup --stop           # Create portable rollout archive for disaster recovery / new server
 ./manage.sh tunnel status           # Check remote access configuration
 ./manage.sh security crowdsec-setup # Wire up CrowdSec bouncer API key
 ./manage.sh security auth           # Change auth layer
 ```
+
+## Backing up & rolling out to a new server
+
+Create a portable, mode-600 rollout archive on your existing server — captures `.portless-state.json`, `.env`, `secrets/`, all app databases/configs, Newt/tunnel settings, and any NFS/SMB network shares from `/etc/fstab` (including SMB credentials files, mode 600):
+
+```bash
+# On an existing Portless server (add --stop for a cold SQLite snapshot, --lean to skip regenerable artwork)
+./manage.sh backup --stop --lean
+# → ~/portless-backups/portless-backup-<hostname>-<timestamp>.tar.gz
+
+# Or back up an existing non-Portless Docker media stack (100% read-only on source dir)
+./manage.sh backup --from-dir /opt/themedia --lean
+```
+
+On the brand-new server, clone Portless and roll the backup straight onto it (supports either a local archive or pulling directly over SSH):
+
+```bash
+git clone https://github.com/techbutton/portless.git && cd portless
+./install.sh --from-backup user@old-server:~/portless-backups/portless-backup-*.tar.gz
+
+# Testing a live production backup on a staging VM without touching live tunnels or mounts:
+./install.sh --from-backup ./backup.tar.gz --no-tunnel --no-mounts
+```
+
+Portless automatically installs Docker if needed, restores and mounts captured `/etc/fstab` NFS/SMB shares (with optional NAS host/IP rewrite and `_netdev,nofail`), adapts hostname/user/PUID/PGID/LAN IP and media library paths, regenerates Compose (including Newt host/bridge mode) and Traefik rules, pulls the latest images, starts every container, and runs `./manage.sh doctor`.
 
 ## Cloudflare setup
 

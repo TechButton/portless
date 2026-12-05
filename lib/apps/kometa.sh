@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# App catalog: Kometa
+APP_NAME="kometa"
+APP_DESCRIPTION="Automatic Plex collections, overlays, and metadata manager (formerly Plex Meta Manager)"
+APP_CATEGORY="media"
+APP_PORT_VAR=""
+APP_DEFAULT_HOST_PORT=""
+APP_SERVICE_PORT=""
+APP_DEFAULT_SUBDOMAIN=""
+APP_AUTH="none"
+APP_PROFILES="media,all"
+APP_IMAGE="lscr.io/linuxserver/kometa:latest"
+APP_COMPOSE_FILE="compose/{HOSTNAME}/kometa.yml"
+APP_APPDATA_DIR="appdata/kometa"
+APP_REQUIRES_VOLUMES="appdata"
+APP_NOTES="Scheduled background service (no web UI). Configure appdata/kometa/config.yml."

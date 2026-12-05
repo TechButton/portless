@@ -1,7 +1,7 @@
 services:
   # IT-Tools - Collection of handy online tools for developers
   it-tools:
-    image: corentinth/it-tools
+    image: corentinth/it-tools:latest
     container_name: it-tools
     security_opt:
       - no-new-privileges:true

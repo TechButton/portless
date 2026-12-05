@@ -173,8 +173,21 @@ traefik_ask_crowdsec() {
   echo ""
   log_step "Intrusion Prevention (CrowdSec)"
 
-  # ── Proxy tunnel (Pangolin/Cloudflare): better on the VPS ────────────────────
+  # ── Proxy tunnel (Pangolin/Cloudflare): better on the VPS / Cloudflare WAF ──
   if [[ "$tunnel_method" == "pangolin" || "$tunnel_method" == "cloudflare" ]]; then
+    # In Express mode (default) or when INSTALL_CROWDSEC is not explicitly Y,
+    # skip CrowdSec automatically — the home server only sees tunnel IPs.
+    if [[ "${INSTALL_CROWDSEC:-}" =~ ^[Yy]$ ]]; then
+      TRAEFIK_CROWDSEC_ENABLED="true"
+      state_set ".traefik.crowdsec_enabled = true"
+      log_ok "CrowdSec enabled (answers file)"
+      return 0
+    elif [[ "${PORTLESS_ADVANCED:-0}" != "1" ]]; then
+      TRAEFIK_CROWDSEC_ENABLED="false"
+      state_set ".traefik.crowdsec_enabled = false"
+      log_sub "CrowdSec skipped on home server (edge protection belongs on ${tunnel_method})"
+      return 0
+    fi
 
     if [[ "$tunnel_method" == "pangolin" ]]; then
       cat <<EOF
@@ -208,7 +221,7 @@ EOF
 EOF
     fi
 
-    if prompt_yn "Install CrowdSec on this home server anyway? (not recommended)" "N"; then
+    if ans_prompt_yn "CROWDSEC" "Install CrowdSec on this home server anyway? (not recommended)" "N"; then
       TRAEFIK_CROWDSEC_ENABLED="true"
       state_set ".traefik.crowdsec_enabled = true"
       log_ok "CrowdSec will be installed"
@@ -221,7 +234,27 @@ EOF
     return 0
   fi
 
-  # ── No tunnel / local only: real IPs visible — CrowdSec is genuinely useful ──
+  # ── No tunnel / local only ──────────────────────────────────────────────────
+  if [[ -n "${INSTALL_CROWDSEC:-}" ]]; then
+    if [[ "${INSTALL_CROWDSEC^^}" == "Y" ]]; then
+      TRAEFIK_CROWDSEC_ENABLED="true"
+      state_set ".traefik.crowdsec_enabled = true"
+      log_ok "CrowdSec enabled (answers file)"
+    else
+      TRAEFIK_CROWDSEC_ENABLED="false"
+      state_set ".traefik.crowdsec_enabled = false"
+      log_sub "CrowdSec skipped (answers file)"
+    fi
+    return 0
+  fi
+
+  if [[ "${PORTLESS_ADVANCED:-0}" != "1" ]]; then
+    TRAEFIK_CROWDSEC_ENABLED="false"
+    state_set ".traefik.crowdsec_enabled = false"
+    log_sub "CrowdSec skipped for LAN-only setup (enable later: ./manage.sh security crowdsec-setup)"
+    return 0
+  fi
+
   cat <<EOF
 
   ${BOLD}CrowdSec${RESET} is a free, open-source intrusion prevention system.
@@ -236,7 +269,7 @@ EOF
 
 EOF
 
-  if prompt_yn "Enable CrowdSec intrusion prevention?" "Y"; then
+  if ans_prompt_yn "CROWDSEC" "Enable CrowdSec intrusion prevention?" "Y"; then
     TRAEFIK_CROWDSEC_ENABLED="true"
     state_set ".traefik.crowdsec_enabled = true"
     log_ok "CrowdSec will be installed"
@@ -244,7 +277,7 @@ EOF
   else
     TRAEFIK_CROWDSEC_ENABLED="false"
     state_set ".traefik.crowdsec_enabled = false"
-    log_info "CrowdSec skipped — add later with: ./manage.sh security crowdsec"
+    log_info "CrowdSec skipped — add later with: ./manage.sh security crowdsec-setup"
   fi
 }
 
@@ -278,7 +311,7 @@ traefik_write_compose_service() {
   ########## SOCKET PROXY ##########
   socket-proxy:
     container_name: socket-proxy
-    image: lscr.io/linuxserver/socket-proxy:${SOCKET_PROXY_VERSION_PIN:-3.4.6}
+    image: lscr.io/linuxserver/socket-proxy:${SOCKET_PROXY_VERSION_PIN:-3.4.8}
     security_opt:
       - no-new-privileges:true
     restart: unless-stopped
@@ -315,6 +348,7 @@ EOF
       - "444:444"'
     entrypoint_cmds='      - --entrypoints.web-internal.address=:80
       - --entrypoints.web-external.address=:81
+      - --entrypoints.web-tunnel.address=:82
       - --entrypoints.websecure-internal.address=:443
       - --entrypoints.websecure-external.address=:444
       - --entrypoints.web-internal.http.redirections.entrypoint.to=websecure-internal
@@ -323,7 +357,8 @@ EOF
       - --entrypoints.web-external.http.redirections.entrypoint.to=websecure-external
       - --entrypoints.web-external.http.redirections.entrypoint.scheme=https
       - --entrypoints.web-external.http.redirections.entrypoint.permanent=true'
-    forwardedheaders_cmds='      - --entrypoints.websecure-internal.forwardedHeaders.trustedIPs=${CLOUDFLARE_IPS},${LOCAL_IPS}
+    forwardedheaders_cmds='      - --entrypoints.web-tunnel.forwardedHeaders.trustedIPs=${CLOUDFLARE_IPS},${LOCAL_IPS}
+      - --entrypoints.websecure-internal.forwardedHeaders.trustedIPs=${CLOUDFLARE_IPS},${LOCAL_IPS}
       - --entrypoints.websecure-external.forwardedHeaders.trustedIPs=${CLOUDFLARE_IPS},${LOCAL_IPS}'
     tls_cmds='      - --entrypoints.websecure-internal.http.tls=true
       - --entrypoints.websecure-internal.http.tls.certresolver=dns-cloudflare
@@ -358,7 +393,7 @@ EOF
   ########## TRAEFIK ##########
   traefik:
     container_name: traefik
-    image: traefik:\${TRAEFIK_VERSION_PIN:-v3.7.14}
+    image: traefik:\${TRAEFIK_VERSION_PIN:-v3.8.0}
     security_opt:
       - no-new-privileges:true
     restart: unless-stopped
@@ -391,7 +426,7 @@ ${ports_block}
       - --certificatesResolvers.dns-cloudflare.acme.storage=/acme.json
       - --certificatesResolvers.dns-cloudflare.acme.dnsChallenge.provider=cloudflare
       - --certificatesResolvers.dns-cloudflare.acme.dnsChallenge.resolvers=1.1.1.1:53,1.0.0.1:53
-      - --certificatesResolvers.dns-cloudflare.acme.dnsChallenge.delayBeforeCheck=120
+      - --certificatesResolvers.dns-cloudflare.acme.dnsChallenge.propagation.delayBeforeChecks=15
 ${entrypoint_cmds}
 ${forwardedheaders_cmds}
 ${tls_cmds}
@@ -432,7 +467,7 @@ crowdsec_write_compose_service() {
   ########## CROWDSEC ##########
   crowdsec:
     container_name: crowdsec
-    image: crowdsecurity/crowdsec:${CROWDSEC_VERSION_PIN:-v1.8.1}
+    image: crowdsecurity/crowdsec:${CROWDSEC_VERSION_PIN:-v1.8.2}
     security_opt:
       - no-new-privileges:true
     restart: unless-stopped
@@ -480,11 +515,18 @@ tinyauth_write_compose_service() {
   local domain
   domain=$(state_get '.domain')
 
-  # In hybrid mode, remote requests arrive on websecure-external — the login
-  # router needs both entrypoints or remote users get a 404 and can never
-  # reach TinyAuth to obtain a session cookie.
+  # In hybrid mode, remote requests arrive on websecure-external (Pangolin) or
+  # web-tunnel (Cloudflare Tunnel on internal :82). Expose TinyAuth on both so
+  # remote users can reach the login page to obtain a session cookie.
   local tinyauth_entrypoints="websecure-internal"
-  [[ "$access_mode" == "hybrid" ]] && tinyauth_entrypoints="websecure-internal,websecure-external"
+  local tinyauth_tunnel_labels=""
+  if [[ "$access_mode" == "hybrid" ]]; then
+    tinyauth_entrypoints="websecure-internal,websecure-external"
+    tinyauth_tunnel_labels='      - "traefik.http.routers.tinyauth-tunnel-rtr.entrypoints=web-tunnel"
+      - "traefik.http.routers.tinyauth-tunnel-rtr.rule=Host(`auth.${DOMAINNAME_1}`)"
+      - "traefik.http.routers.tinyauth-tunnel-rtr.middlewares=chain-no-auth@file"
+      - "traefik.http.routers.tinyauth-tunnel-rtr.service=tinyauth-svc"'
+  fi
 
   log_sub "Adding TinyAuth SSO service..."
 
@@ -519,6 +561,7 @@ tinyauth_write_compose_service() {
       - "traefik.http.routers.tinyauth-rtr.middlewares=chain-no-auth@file"
       - "traefik.http.routers.tinyauth-rtr.service=tinyauth-svc"
       - "traefik.http.services.tinyauth-svc.loadbalancer.server.port=3000"
+${tinyauth_tunnel_labels}
 EOF
 
   log_ok "TinyAuth service added"
@@ -779,14 +822,14 @@ traefik_setup_basic_auth() {
       || die "Could not install apache2-utils. Run: sudo apt-get install apache2-utils"
   fi
 
-  prompt_input "Basic Auth username" "admin"
+  ans_prompt_input "BASIC_AUTH_USER" "Basic Auth username" "admin"
   local ba_user="$REPLY"
   # Reject a leading '-' (htpasswd would parse it as a flag instead of the
   # username) and ':' (the htpasswd file format's own field separator).
   [[ "$ba_user" != -* && "$ba_user" != *:* && -n "$ba_user" ]] \
     || die "Invalid Basic Auth username (must not start with '-' or contain ':'): $ba_user"
 
-  prompt_secret "Basic Auth password"
+  ans_prompt_secret "BASIC_AUTH_PASSWORD" "Basic Auth password"
   local ba_pass="$REPLY"
 
   # -C 12: htpasswd defaults to bcrypt cost 5 when -C is omitted, well below
@@ -897,6 +940,14 @@ traefik_cert_staging_test() {
   local domain
   domain=$(state_get '.domain')
 
+  # In Express mode skip the interactive staging-cert detour unless opted in
+  # via INSTALL_STAGING_CERT=Y or --advanced (CF token is already verified in
+  # Phase 3, and delayBeforeCheck=15 issues production certs in ~20-30s).
+  if [[ -z "${INSTALL_STAGING_CERT:-}" && "${PORTLESS_ADVANCED:-0}" != "1" ]]; then
+    log_sub "Skipping staging cert test (Cloudflare token verified; production cert will issue automatically)"
+    return 0
+  fi
+
   echo ""
   log_step "Traefik Certificate Validation (Staging)"
 
@@ -908,13 +959,12 @@ traefik_cert_staging_test() {
   We'll use a staging certificate first (safe, unlimited retries), confirm it
   works, then switch to a real production certificate.
 
-  ${DIM}This step may take up to 5 minutes while DNS propagates.${RESET}
+  ${DIM}This step usually takes 30–60 seconds while DNS propagates.${RESET}
 
 EOF
 
-  if ! prompt_yn "Run staging certificate test before production?" "Y"; then
-    log_warn "Skipping staging test — going straight to production."
-    log_warn "If cert fails, empty acme.json and restart Traefik."
+  if ! ans_prompt_yn "STAGING_CERT" "Run staging certificate test before production?" "N"; then
+    log_sub "Skipping staging test — going straight to production certs."
     return 0
   fi
 
@@ -929,7 +979,7 @@ EOF
   # matched anything, so it was a permanent no-op. Removed.)
   if ! grep -q "acme-staging" "$compose_file" 2>/dev/null; then
     log_sub "Adding staging CA flag to Traefik command..."
-    sed -i '/certificatesResolvers.dns-cloudflare.acme.dnsChallenge.delayBeforeCheck/a\      - --certificatesResolvers.dns-cloudflare.acme.caServer=https://acme-staging-v02.api.letsencrypt.org/directory' \
+    sed -i '/certificatesResolvers.dns-cloudflare.acme.dnsChallenge.propagation.delayBeforeChecks\|certificatesResolvers.dns-cloudflare.acme.dnsChallenge.delayBeforeCheck/a\      - --certificatesResolvers.dns-cloudflare.acme.caServer=https://acme-staging-v02.api.letsencrypt.org/directory' \
       "$compose_file" 2>/dev/null
     # This insertion is the only mechanism that actually enables staging mode
     # — if it silently failed (e.g. the anchor line it inserts after isn't
@@ -951,11 +1001,11 @@ EOF
     >> "${LOG_FILE}" 2>&1 \
     || { log_error "Traefik failed to start — check ${LOG_FILE}"; return 1; }
 
-  log_sub "Waiting for staging certificate (up to 5 minutes)..."
+  log_sub "Waiting for staging certificate (up to 3 minutes)..."
   local attempts=0
   local cert_found=false
-  while (( attempts < 30 )); do
-    sleep 10
+  while (( attempts < 36 )); do
+    sleep 5
     attempts=$(( attempts + 1 ))
     local cert_count
     cert_count=$(jq -r '[.. | .certificate? // empty] | length' "$acme_json" 2>/dev/null || echo 0)
@@ -963,7 +1013,7 @@ EOF
       cert_found=true
       break
     fi
-    log_sub "  Still waiting... (${attempts}/30)"
+    log_sub "  Still waiting... (${attempts}/36)"
   done
 
   if [[ "$cert_found" == "true" ]]; then
@@ -1118,6 +1168,12 @@ traefik_gen_rule() {
   local auth_type="${3:-tinyauth}"
   local host_port="$4"
 
+  # Background / daemon apps (e.g. watchtower) have no web UI or subdomain
+  if [[ -z "$subdomain" ]]; then
+    log_sub "  ${app}: no web UI — skipping Traefik rule"
+    return 0
+  fi
+
   [[ "$subdomain" =~ ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$ ]] \
     || die "traefik_gen_rule: subdomain must be a valid DNS label: $subdomain"
 
@@ -1149,7 +1205,7 @@ traefik_gen_rule() {
     || die "traefik_gen_rule: unexpected upstream port for ${app}: ${upstream_port}"
 
   # Determine which entrypoints to use
-  local entrypoints
+  local entrypoints tunnel_router=""
   if [[ "$access_mode" == "hybrid" ]]; then
     entrypoints="websecure-internal,websecure-external"
   else
@@ -1163,6 +1219,16 @@ traefik_gen_rule() {
     basic)    chain="chain-basic-auth" ;;
     none|*)   chain="chain-no-auth" ;;
   esac
+
+  if [[ "$access_mode" == "hybrid" ]]; then
+    tunnel_router="    ${app}-tunnel-rtr:
+      entryPoints:
+        - web-tunnel
+      rule: \"Host(\`${subdomain}.${domain}\`)\"
+      middlewares:
+        - ${chain}@file
+      service: ${app}-svc"
+  fi
 
   local rules_dir="${dockerdir}/appdata/traefik3/rules/${hostname}"
   ensure_dir "$rules_dir"
@@ -1183,6 +1249,7 @@ $(for ep in ${entrypoints//,/ }; do echo "        - ${ep}"; done)
       tls:
         certResolver: dns-cloudflare
         options: tls-opts@file
+${tunnel_router}
 
   services:
     ${app}-svc:
@@ -1228,8 +1295,10 @@ traefik_regen_all() {
   fi
 
   while IFS= read -r app; do
+    [[ -n "$app" ]] || continue
     local subdomain port auth
     subdomain=$(state_get ".apps[\"$app\"].subdomain")
+    [[ -n "$subdomain" ]] || continue
     port=$(state_get ".apps[\"$app\"].port")
     auth=$(state_get ".apps[\"$app\"].auth_type // \"none\"")
     traefik_gen_rule "$app" "$subdomain" "$auth" "$port"

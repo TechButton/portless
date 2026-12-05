@@ -34,6 +34,10 @@
 # This directory will be created if it doesn't already exist.
 #INSTALL_DATADIR="/mnt/data"
 
+# How to create INSTALL_DATADIR if it doesn't exist yet:
+#   local | nfs | smb | skip
+#INSTALL_DATA_SETUP="local"
+
 # ── Phase 3: Domain & Network ─────────────────────────────────────────────────
 
 # Your domain name — must already be managed by Cloudflare (or your chosen DNS)
@@ -66,19 +70,39 @@
 #   none      — no auth layer; only safe for LAN-only setups or apps with built-in login
 #INSTALL_AUTH_SYSTEM="tinyauth"
 
+# TinyAuth initial admin login (used when INSTALL_AUTH_SYSTEM=tinyauth)
+#INSTALL_TINYAUTH_EMAIL="you@example.com"
+#INSTALL_TINYAUTH_PASSWORD="changeme123"
+
+# Basic Auth credentials (used when INSTALL_AUTH_SYSTEM=basic)
+#INSTALL_BASIC_AUTH_USER="admin"
+#INSTALL_BASIC_AUTH_PASSWORD="changeme123"
+
 # ── Phase 4: App Selection ────────────────────────────────────────────────────
 
-# Comma-separated list of apps to install.
-# Any app listed in lib/apps/ is valid. Some common examples:
+# Quick media stack preset (optional — ignored if INSTALL_APPS is set):
+#   "Plex Media Server" | "Jellyfin Media Server" | "Plex + VPN" | "Jellyfin + VPN" |
+#   "Minimal Plex" | "Minimal Jellyfin" | "Custom"
+#INSTALL_PRESET="Plex Media Server"
+
+# Or specify an explicit comma-separated list of apps from lib/apps/:
 #
-#   Media servers:    plex jellyfin emby
-#   Arr stack:        sonarr radarr lidarr bazarr prowlarr
-#   Download clients: sabnzbd qbittorrent-vpn
-#   Management:       portainer vscode dozzle wud uptime-kuma it-tools
-#   Requests:         overseerr
-#   Other:            stirling-pdf maintainerr notifiarr tautulli
+#   Media servers:    plex jellyfin emby audiobookshelf tautulli jellystat kometa
+#   Arr stack:        sonarr radarr lidarr bazarr prowlarr recyclarr flaresolverr cleanuparr
+#   Download clients: sabnzbd qbittorrent-vpn qbittorrent unpackerr
+#   Requests:         seerr wizarr readmeabook
+#   Management:       homepage dozzle portainer watchtower vscode wud uptime-kuma it-tools
+#   Other:            stirling-pdf maintainerr notifiarr
 #
-#INSTALL_APPS="plex,sonarr,radarr,prowlarr,sabnzbd,portainer,seerr,arrmate,readmeabook"
+#INSTALL_APPS="plex,sonarr,radarr,prowlarr,bazarr,sabnzbd,seerr,tautulli,recyclarr,homepage,dozzle,portainer,watchtower"
+
+# Optional Plex claim token (from https://plex.tv/claim) — only used if plex is installed
+#INSTALL_PLEX_CLAIM=""
+
+# Optional Gluetun VPN config — only used if qbittorrent-vpn is installed
+#INSTALL_VPN_PROVIDER=""
+#INSTALL_VPN_WG_KEY=""
+#INSTALL_VPN_WG_ADDR=""
 
 # ── Phase 5: Remote Access ────────────────────────────────────────────────────
 
@@ -140,8 +164,31 @@
 # Copy an SSH public key to the VPS? (Y/N — only relevant if SSH_AUTH=password)
 #INSTALL_PANGOLIN_COPY_KEY="N"
 
-# ── Phase 6: Downloads ────────────────────────────────────────────────────────
+# ── Phase 6: Deploy & Auto-Wiring ─────────────────────────────────────────────
 
 # Directory for download clients (SABnzbd, qBittorrent, etc.)
 # Defaults to $INSTALL_DATADIR/downloads if not set.
 #INSTALL_DOWNLOADSDIR="/mnt/data/downloads"
+
+# Pull latest images and start containers at the end of install (Y/N)
+#INSTALL_START_STACK="Y"
+
+# Automatically wire SABnzbd, qBittorrent, Sonarr, Radarr, Lidarr, Prowlarr,
+# Bazarr, Seerr, and Homepage together after startup (Y/N)
+#INSTALL_AUTO_WIRE="Y"
+
+# Optional overrides (defaults are tuned for fast Express installs)
+#INSTALL_CROWDSEC="N"
+#INSTALL_STAGING_CERT="N"
+#INSTALL_LAN_PORTS_ALL="N"
+
+# ── Rollout from Backup (--from-backup / ./manage.sh restore) ─────────────────
+# Set to "Y" to accept detected host settings non-interactively during rollout:
+#INSTALL_ROLLOUT_ACCEPT="Y"
+# Restore captured /etc/fstab NFS/SMB share mounts automatically (Y/N):
+#INSTALL_MOUNT_SHARES="Y"
+# Optional NAS host/IP rewrite when the new server reaches the NAS on a different VLAN/IP:
+#INSTALL_MOUNT_REWRITE_HOST=""
+# Set to "Y" (or pass --no-tunnel / --no-mounts) for safe staging tests without touching live tunnels:
+#INSTALL_NO_TUNNEL="N"
+#INSTALL_NO_MOUNTS="N"

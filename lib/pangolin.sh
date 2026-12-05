@@ -748,17 +748,21 @@ pangolin_copy_ssh_key() {
 
 # ─── Setup Newt locally ────────────────────────────────────────────────────────
 #
-# pangolin_setup_newt <newt_id> <newt_secret> <pangolin_host> <compose_file>
+# pangolin_setup_newt <newt_id> <newt_secret> <pangolin_host> <compose_file> [network_mode]
 #
-# Appends (or updates) the newt service in the local docker-compose file
+# Appends (or updates) the newt service in the local docker-compose file.
+# Default network_mode is "bridge" (hardened: default + t3_proxy, off socket_proxy).
+# Pass "host" only when preserving an imported external stack whose Pangolin
+# targets point at host bridge IPs (e.g. 192.168.91.1:444).
 #
 pangolin_setup_newt() {
   local newt_id="$1"
   local newt_secret="$2"
   local pangolin_host="$3"
   local compose_file="$4"
+  local net_mode="${5:-bridge}"
 
-  log_sub "Configuring Newt tunnel client..."
+  log_sub "Configuring Newt tunnel client (${net_mode} network mode)..."
 
   # Write credentials to a restricted env file (600) rather than embedding them
   # in the compose file where they are visible in plain text to any Docker user.
@@ -778,11 +782,29 @@ pangolin_setup_newt() {
   fi
 
   # Append newt service to compose file (env_file keeps secrets off the compose file)
-  cat >> "$compose_file" <<'EOF'
+  if [[ "$net_mode" == "host" ]]; then
+    cat >> "$compose_file" <<'EOF'
 
   ########## PANGOLIN TUNNEL ##########
   newt:
-    image: fosrl/newt:${NEWT_VERSION_PIN:-1.18.1}
+    image: fosrl/newt:${NEWT_VERSION_PIN:-1.20.1}
+    container_name: newt
+    restart: unless-stopped
+    # Preserved from imported server so existing Pangolin host/gateway targets keep working
+    network_mode: host
+    cap_add:
+      - NET_ADMIN
+    devices:
+      - /dev/net/tun:/dev/net/tun
+    env_file:
+      - ./secrets/newt.env
+EOF
+  else
+    cat >> "$compose_file" <<'EOF'
+
+  ########## PANGOLIN TUNNEL ##########
+  newt:
+    image: fosrl/newt:${NEWT_VERSION_PIN:-1.20.1}
     container_name: newt
     restart: unless-stopped
     cap_add:
@@ -798,6 +820,7 @@ pangolin_setup_newt() {
       - default
       - t3_proxy
 EOF
+  fi
 
   log_ok "Newt service added to compose file"
 }
@@ -1262,7 +1285,7 @@ _pangolin_crowdsec_tip() {
 
      Add to docker-compose.yml:
      ${DIM}crowdsec:
-       image: crowdsecurity/crowdsec:v1.8.1
+       image: crowdsecurity/crowdsec:v1.8.2
        restart: unless-stopped
        volumes:
          - /opt/pangolin/logs:/logs:ro
@@ -1392,9 +1415,17 @@ pangolin_register_all_apps() {
   log_step "Registering apps with Pangolin"
 
   while IFS= read -r app; do
-    local subdomain service_port
+    [[ -n "$app" ]] || continue
+    local subdomain host_port service_port
     subdomain=$(state_get ".apps[\"$app\"].subdomain")
-    service_port=$(state_get ".apps[\"$app\"].port")
+    # Skip daemon / no-UI apps (e.g. watchtower) that have no HTTP subdomain
+    [[ -n "$subdomain" ]] || continue
+    host_port=$(state_get ".apps[\"$app\"].port")
+    # Since 0.8.14 Newt reaches containers directly by container name, so it
+    # must target the container's internal APP_SERVICE_PORT (e.g. 80 for
+    # audiobookshelf), not the host port (8097).
+    service_port=$(app_service_port "$app" "$host_port")
+    [[ -n "$service_port" && "$service_port" != "0" ]] || continue
 
     local internal_port
     internal_port=$(pangolin_alloc_port)

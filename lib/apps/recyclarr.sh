@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# App catalog: Recyclarr
+APP_NAME="recyclarr"
+APP_DESCRIPTION="Syncs TRaSH Guides quality profiles & custom formats to Sonarr and Radarr automatically"
+APP_CATEGORY="arr"
+APP_PORT_VAR=""
+APP_DEFAULT_HOST_PORT=""
+APP_SERVICE_PORT=""
+APP_DEFAULT_SUBDOMAIN=""
+APP_AUTH="none"
+APP_PROFILES="arr,all"
+APP_IMAGE="ghcr.io/recyclarr/recyclarr:8"
+APP_COMPOSE_FILE="compose/{HOSTNAME}/recyclarr.yml"
+APP_APPDATA_DIR="appdata/recyclarr"
+APP_REQUIRES_VOLUMES="appdata"
+APP_NOTES="Background daemon (no web UI). Auto-configured with Sonarr/Radarr by ./manage.sh wire; syncs daily via cron."

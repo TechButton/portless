@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# App catalog: Unpackerr
+APP_NAME="unpackerr"
+APP_DESCRIPTION="Auto-extracts rar/zip downloads for Sonarr, Radarr, and Lidarr without breaking seeding"
+APP_CATEGORY="downloads"
+APP_PORT_VAR=""
+APP_DEFAULT_HOST_PORT=""
+APP_SERVICE_PORT=""
+APP_DEFAULT_SUBDOMAIN=""
+APP_AUTH="none"
+APP_PROFILES="downloads,arr,all"
+APP_IMAGE="golift/unpackerr:latest"
+APP_COMPOSE_FILE="compose/{HOSTNAME}/unpackerr.yml"
+APP_APPDATA_DIR=""
+APP_REQUIRES_VOLUMES="data"
+APP_NOTES="Background daemon (no web UI). Reads SONARR/RADARR/LIDARR API keys directly from .env."

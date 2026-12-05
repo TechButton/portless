@@ -19,5 +19,5 @@ services:
       TZ: $TZ
       PUID: $PUID
       PGID: $PGID
-      HOMEPAGE_ALLOWED_HOSTS: "homepage.${DOMAINNAME_1}"
+      HOMEPAGE_ALLOWED_HOSTS: "home.${DOMAINNAME_1},homepage.${DOMAINNAME_1}"
     # DOCKER-LABELS-PLACEHOLDER
