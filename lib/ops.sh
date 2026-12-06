@@ -150,7 +150,7 @@ ops_doctor() {
     fi
   }
 
-  for app in sonarr radarr lidarr prowlarr bazarr sabnzbd seerr plex jellyfin homepage jellystat wizarr flaresolverr; do
+  for app in holyarrs sonarr radarr lidarr prowlarr bazarr sabnzbd seerr plex jellyfin homepage jellystat wizarr flaresolverr; do
     app_is_installed "$app" || continue
     ip=$(_wire_app_ip "$app")
     if [[ -z "$ip" ]]; then
@@ -158,6 +158,8 @@ ops_doctor() {
       continue
     fi
     case "$app" in
+      holyarrs)
+        _probe_http "holyarrs" "http://${ip}:6262/" ;;
       sonarr)
         key=$(env_get_var "$env_file" SONARR_API_KEY)
         _probe_http "sonarr" "http://${ip}:8989/api/v3/system/status" "X-Api-Key: ${key}" ;;

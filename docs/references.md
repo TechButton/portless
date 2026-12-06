@@ -47,6 +47,7 @@ portless is built on the shoulders of some excellent open source projects. This 
 |---------|------|---------|-------|
 | [Plex](https://www.plex.tv) | Media server | Proprietary (free tier) | [Docs](https://support.plex.tv/articles/) |
 | [Jellyfin](https://jellyfin.org) | Open source media server | GPL v2 | [GitHub](https://github.com/jellyfin/jellyfin) · [Docs](https://jellyfin.org/docs/) |
+| [HolyArrs](https://github.com/HolyArrs/HolyArrs) | All-in-one media manager & request UI (alternative to Sonarr/Radarr/Lidarr/Bazarr/Prowlarr/Seerr) | AGPL v3 | [GitHub](https://github.com/HolyArrs/HolyArrs) |
 | [Radarr](https://radarr.video) | Movie collection manager | GPL v3 | [GitHub](https://github.com/Radarr/Radarr) · [Docs](https://wiki.servarr.com/radarr) |
 | [Sonarr](https://sonarr.tv) | TV series collection manager | GPL v3 | [GitHub](https://github.com/Sonarr/Sonarr) · [Docs](https://wiki.servarr.com/sonarr) |
 | [Lidarr](https://lidarr.audio) | Music collection manager | GPL v3 | [GitHub](https://github.com/Lidarr/Lidarr) · [Docs](https://wiki.servarr.com/lidarr) |

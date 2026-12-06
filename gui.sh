@@ -285,11 +285,15 @@ _wizard_page4_tunnel() {
 _wizard_page5_apps() {
   _radiolist "Setup (5/6) — Media Stack Preset" \
 "Pick a pre-wired media stack (or Custom to choose individual apps):" \
-    "plex-full"     "Plex Full Stack (+ recyclarr, dozzle, watchtower, tautulli, homepage, portainer)" "on" \
-    "jellyfin-full" "Jellyfin Full Stack (+ recyclarr, jellystat, dozzle, watchtower, homepage, portainer)" "off" \
-    "plex-vpn"      "Plex Full Stack + qBittorrent-VPN (Gluetun), FlareSolverr, Unpackerr" "off" \
-    "jellyfin-vpn"  "Jellyfin Full Stack + qBittorrent-VPN (Gluetun), FlareSolverr, Unpackerr" "off" \
-    "custom"        "Custom — choose individual apps from catalog" "off" || return 1
+    "plex-full"         "Plex Full *Arr Stack (sonarr, radarr, prowlarr, bazarr, seerr, recyclarr...)" "on" \
+    "jellyfin-full"     "Jellyfin Full *Arr Stack (sonarr, radarr, prowlarr, bazarr, seerr, recyclarr...)" "off" \
+    "plex-holyarrs"     "Plex + HolyArrs All-in-One (replaces *Arr + Seerr with one container)" "off" \
+    "jellyfin-holyarrs" "Jellyfin + HolyArrs All-in-One (replaces *Arr + Seerr with one container)" "off" \
+    "plex-vpn"          "Plex Full *Arr Stack + qBittorrent-VPN (Gluetun), FlareSolverr, Unpackerr" "off" \
+    "jellyfin-vpn"      "Jellyfin Full *Arr Stack + qBittorrent-VPN (Gluetun), FlareSolverr, Unpackerr" "off" \
+    "plex-holyarrs-vpn" "Plex + HolyArrs + qBittorrent-VPN (Gluetun), FlareSolverr, Unpackerr" "off" \
+    "jellyfin-holyarrs-vpn" "Jellyfin + HolyArrs + qBittorrent-VPN (Gluetun), FlareSolverr, Unpackerr" "off" \
+    "custom"            "Custom — choose individual apps from catalog" "off" || return 1
 
   case "$TUI_RESULT" in
     plex-full)
@@ -298,11 +302,23 @@ _wizard_page5_apps() {
     jellyfin-full)
       INSTALL_APPS="jellyfin,sonarr,radarr,prowlarr,bazarr,sabnzbd,seerr,jellystat,recyclarr,homepage,dozzle,portainer,watchtower"
       return 0 ;;
+    plex-holyarrs)
+      INSTALL_APPS="plex,holyarrs,sabnzbd,tautulli,homepage,dozzle,portainer,watchtower"
+      return 0 ;;
+    jellyfin-holyarrs)
+      INSTALL_APPS="jellyfin,holyarrs,sabnzbd,jellystat,homepage,dozzle,portainer,watchtower"
+      return 0 ;;
     plex-vpn)
       INSTALL_APPS="plex,sonarr,radarr,prowlarr,bazarr,sabnzbd,qbittorrent-vpn,flaresolverr,unpackerr,seerr,tautulli,recyclarr,homepage,dozzle,portainer,watchtower"
       return 0 ;;
     jellyfin-vpn)
       INSTALL_APPS="jellyfin,sonarr,radarr,prowlarr,bazarr,sabnzbd,qbittorrent-vpn,flaresolverr,unpackerr,seerr,jellystat,recyclarr,homepage,dozzle,portainer,watchtower"
+      return 0 ;;
+    plex-holyarrs-vpn)
+      INSTALL_APPS="plex,holyarrs,sabnzbd,qbittorrent-vpn,flaresolverr,unpackerr,tautulli,homepage,dozzle,portainer,watchtower"
+      return 0 ;;
+    jellyfin-holyarrs-vpn)
+      INSTALL_APPS="jellyfin,holyarrs,sabnzbd,qbittorrent-vpn,flaresolverr,unpackerr,jellystat,homepage,dozzle,portainer,watchtower"
       return 0 ;;
   esac
 

@@ -206,7 +206,7 @@ cmd_add() {
 
     # Auto-wire media stack integrations when adding a media-stack app
     case "$app" in
-      sonarr|radarr|lidarr|prowlarr|bazarr|sabnzbd|qbittorrent|qbittorrent-vpn|flaresolverr|recyclarr|seerr|homepage|jellystat|wizarr|dozzle|cleanuparr)
+      holyarrs|sonarr|radarr|lidarr|prowlarr|bazarr|sabnzbd|qbittorrent|qbittorrent-vpn|flaresolverr|recyclarr|seerr|homepage|jellystat|wizarr|dozzle|cleanuparr)
         wire_media_stack "$dockerdir" || true
         ;;
     esac

@@ -947,7 +947,7 @@ phase4_app_selection() {
   # Define categories (for Custom mode)
   declare -A CATEGORY_APPS
   CATEGORY_APPS["MEDIA"]="plex jellyfin emby audiobookshelf tautulli jellystat kometa"
-  CATEGORY_APPS["ARR"]="sonarr radarr lidarr bazarr prowlarr recyclarr flaresolverr cleanuparr"
+  CATEGORY_APPS["ARR"]="holyarrs sonarr radarr lidarr bazarr prowlarr recyclarr flaresolverr cleanuparr"
   CATEGORY_APPS["DOWNLOADS"]="sabnzbd qbittorrent-vpn qbittorrent unpackerr"
   CATEGORY_APPS["REQUESTS"]="seerr wizarr readmeabook"
   CATEGORY_APPS["MANAGEMENT"]="homepage dozzle portainer watchtower wud uptime-kuma vscode it-tools"
@@ -965,11 +965,16 @@ phase4_app_selection() {
     done
   else
     # Quick Media Server Presets — 1 keypress for a complete, pre-wired stack
+    # Offers both the classic *Arr stack and HolyArrs (single-container all-in-one)
     ans_prompt_select "PRESET" "Choose a media server stack (or Custom):" \
-      "Plex Media Server (Full Stack) — plex, sonarr, radarr, prowlarr, bazarr, sabnzbd, seerr, tautulli, recyclarr, homepage, dozzle, portainer, watchtower" \
-      "Jellyfin Media Server (Full Stack) — jellyfin, sonarr, radarr, prowlarr, bazarr, sabnzbd, seerr, jellystat, recyclarr, homepage, dozzle, portainer, watchtower" \
-      "Plex + VPN Torrents — Plex full stack + qbittorrent-vpn (Gluetun), flaresolverr, unpackerr" \
-      "Jellyfin + VPN Torrents — Jellyfin full stack + qbittorrent-vpn (Gluetun), flaresolverr, unpackerr" \
+      "Plex Media Server (Full *Arr Stack) — plex, sonarr, radarr, prowlarr, bazarr, sabnzbd, seerr, tautulli, recyclarr, homepage, dozzle, portainer, watchtower" \
+      "Jellyfin Media Server (Full *Arr Stack) — jellyfin, sonarr, radarr, prowlarr, bazarr, sabnzbd, seerr, jellystat, recyclarr, homepage, dozzle, portainer, watchtower" \
+      "Plex + HolyArrs (All-in-One) — plex, holyarrs (replaces *Arr + Seerr), sabnzbd, tautulli, homepage, dozzle, portainer, watchtower" \
+      "Jellyfin + HolyArrs (All-in-One) — jellyfin, holyarrs (replaces *Arr + Seerr), sabnzbd, jellystat, homepage, dozzle, portainer, watchtower" \
+      "Plex + VPN Torrents (*Arr) — Plex full stack + qbittorrent-vpn (Gluetun), flaresolverr, unpackerr" \
+      "Jellyfin + VPN Torrents (*Arr) — Jellyfin full stack + qbittorrent-vpn (Gluetun), flaresolverr, unpackerr" \
+      "Plex + HolyArrs + VPN Torrents — Plex + HolyArrs + qbittorrent-vpn (Gluetun), flaresolverr, unpackerr" \
+      "Jellyfin + HolyArrs + VPN Torrents — Jellyfin + HolyArrs + qbittorrent-vpn (Gluetun), flaresolverr, unpackerr" \
       "Minimal Plex Streamer — plex, seerr, homepage" \
       "Minimal Jellyfin Streamer — jellyfin, seerr, homepage" \
       "Custom — pick individual apps by category"
@@ -980,6 +985,18 @@ phase4_app_selection() {
         ;;
       "Jellyfin Media Server"*)
         CFG_SELECTED_APPS=(jellyfin sonarr radarr prowlarr bazarr sabnzbd seerr jellystat recyclarr homepage dozzle portainer watchtower)
+        ;;
+      "Plex + HolyArrs + VPN"*)
+        CFG_SELECTED_APPS=(plex holyarrs sabnzbd qbittorrent-vpn flaresolverr unpackerr tautulli homepage dozzle portainer watchtower)
+        ;;
+      "Jellyfin + HolyArrs + VPN"*)
+        CFG_SELECTED_APPS=(jellyfin holyarrs sabnzbd qbittorrent-vpn flaresolverr unpackerr jellystat homepage dozzle portainer watchtower)
+        ;;
+      "Plex + HolyArrs"*)
+        CFG_SELECTED_APPS=(plex holyarrs sabnzbd tautulli homepage dozzle portainer watchtower)
+        ;;
+      "Jellyfin + HolyArrs"*)
+        CFG_SELECTED_APPS=(jellyfin holyarrs sabnzbd jellystat homepage dozzle portainer watchtower)
         ;;
       "Plex + VPN"*)
         CFG_SELECTED_APPS=(plex sonarr radarr prowlarr bazarr sabnzbd qbittorrent-vpn flaresolverr unpackerr seerr tautulli recyclarr homepage dozzle portainer watchtower)

@@ -1,0 +1,25 @@
+services:
+  # HolyArrs - All-in-one media manager & request UI
+  # Replaces Sonarr, Radarr, Lidarr, Bazarr, Prowlarr, Recyclarr, and Seerr
+  holyarrs:
+    image: ghcr.io/holyarrs/holyarrs:latest
+    container_name: holyarrs
+    security_opt:
+      - no-new-privileges:true
+    restart: unless-stopped
+    profiles: ["media", "starr", "all"]
+    networks:
+      - default
+    #lan-port: "$HOLYARRS_PORT:6262"  # not published; opt in with: ./manage.sh lan-ports on <app>
+    volumes:
+      - $DOCKERDIR/appdata/holyarrs:/config
+      - $MOVIES_DIR:/data/movies
+      - $TV_DIR:/data/tv
+      - $MUSIC_DIR:/data/music
+      - $DOWNLOADSDIR:/data/downloads
+      - "/etc/localtime:/etc/localtime:ro"
+    environment:
+      TZ: $TZ
+      PUID: $PUID
+      PGID: $PGID
+    # DOCKER-LABELS-PLACEHOLDER

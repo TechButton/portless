@@ -81,14 +81,15 @@
 # ── Phase 4: App Selection ────────────────────────────────────────────────────
 
 # Quick media stack preset (optional — ignored if INSTALL_APPS is set):
-#   "Plex Media Server" | "Jellyfin Media Server" | "Plex + VPN" | "Jellyfin + VPN" |
+#   "Plex Media Server" | "Jellyfin Media Server" | "Plex + HolyArrs" | "Jellyfin + HolyArrs" |
+#   "Plex + VPN" | "Jellyfin + VPN" | "Plex + HolyArrs + VPN" | "Jellyfin + HolyArrs + VPN" |
 #   "Minimal Plex" | "Minimal Jellyfin" | "Custom"
 #INSTALL_PRESET="Plex Media Server"
 
 # Or specify an explicit comma-separated list of apps from lib/apps/:
 #
 #   Media servers:    plex jellyfin emby audiobookshelf tautulli jellystat kometa
-#   Arr stack:        sonarr radarr lidarr bazarr prowlarr recyclarr flaresolverr cleanuparr
+#   Arr stack:        holyarrs sonarr radarr lidarr bazarr prowlarr recyclarr flaresolverr cleanuparr
 #   Download clients: sabnzbd qbittorrent-vpn qbittorrent unpackerr
 #   Requests:         seerr wizarr readmeabook
 #   Management:       homepage dozzle portainer watchtower vscode wud uptime-kuma it-tools

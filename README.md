@@ -25,7 +25,7 @@ chmod +x install.sh manage.sh
 ./install.sh
 ```
 
-The Express wizard auto-detects your system settings, lets you pick a ready-made media stack preset (Plex or Jellyfin + *Arr + SABnzbd/qBittorrent-VPN + FlareSolverr + Unpackerr + Recyclarr + Seerr + Dozzle + Watchtower + Homepage), pulls the latest images, verifies every container is online, and automatically connects the media stack together (Prowlarr ↔ Sonarr/Radarr/Lidarr + FlareSolverr, download clients, root folders, Bazarr, Recyclarr TRaSH profiles, and Homepage widgets).
+The Express wizard auto-detects your system settings, lets you pick a ready-made media stack preset (Plex or Jellyfin + classic *Arr stack **or** [HolyArrs](https://github.com/HolyArrs/HolyArrs) all-in-one + SABnzbd/qBittorrent-VPN + FlareSolverr + Unpackerr + Recyclarr + Seerr + Dozzle + Watchtower + Homepage), pulls the latest images, verifies every container is online, and automatically connects the media stack together (Prowlarr ↔ Sonarr/Radarr/Lidarr + FlareSolverr, download clients, root folders, Bazarr, Recyclarr TRaSH profiles, and Homepage widgets).
 
 Pass `--advanced` for every optional prompt, `--from-backup <archive | user@host:/path>` to roll out a backup onto a new server, `--migrate` to import a non-portless server, `./gui.sh` for the whiptail TUI, or `--answers portless-answers.sh` for fully unattended installs (see `portless-answers.sh.example`).
 
@@ -199,7 +199,7 @@ Before switching to production certs, the installer runs a **staging certificate
 | Core | Traefik, Socket Proxy, TinyAuth |
 | Security | CrowdSec (optional) |
 | Media | Plex, Jellyfin, Emby |
-| *Arr | Sonarr, Radarr, Lidarr, Bazarr, Prowlarr, Recyclarr, FlareSolverr, Cleanuparr |
+| *Arr | HolyArrs (all-in-one), Sonarr, Radarr, Lidarr, Bazarr, Prowlarr, Recyclarr, FlareSolverr, Cleanuparr |
 | Books / Comics | Kavita, Komga, Calibre-Web, Mylar3 |
 | Music | Navidrome |
 | Audiobooks | Audiobookshelf, Readmeabook |

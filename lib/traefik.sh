@@ -1148,7 +1148,7 @@ traefik_show_pangolin_auth_guide() {
   ${BOLD}Result:${RESET} Visitors must log into Pangolin first, THEN pass TinyAuth.
   Two independent authentication gates for maximum protection.
 
-  ${BOLD}Leave Pangolin auth OFF for${RESET}: Plex, Overseerr, Jellyfin (they have built-in auth
+  ${BOLD}Leave Pangolin auth OFF for${RESET}: Plex, Seerr, HolyArrs, Jellyfin (they have built-in auth
   and need public URL sharing to work with mobile apps).
 
 EOF

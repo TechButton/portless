@@ -897,6 +897,14 @@ EOF
         server: my-docker
         container: audiobookshelf
 " ;;
+      holyarrs)
+        media_yaml+="    - HolyArrs:
+        icon: mdi-movie-search
+        href: ${url}
+        description: All-in-One Media & Requests
+        server: my-docker
+        container: holyarrs
+" ;;
       sonarr)
         arr_yaml+="    - Sonarr:
         icon: sonarr.png
@@ -1076,6 +1084,12 @@ wire_media_stack() {
   _wire_homepage "$dockerdir" "$env_file"
 
   # 7. Remaining human steps
+  if app_is_installed "holyarrs"; then
+    local hsub domain
+    hsub=$(state_get '.apps["holyarrs"].subdomain // "holyarrs"')
+    domain=$(state_get '.domain')
+    MANUAL_STEPS+=("Claim your owner account in HolyArrs (https://${hsub}.${domain}) — first visitor becomes owner; then connect your downloader (http://sabnzbd:8080 / http://gluetun:8090), media server, and sources using /data/movies, /data/tv, /data/music, /data/downloads")
+  fi
   if app_is_installed "prowlarr"; then
     local psub domain
     psub=$(state_get '.apps["prowlarr"].subdomain // "indexers"')

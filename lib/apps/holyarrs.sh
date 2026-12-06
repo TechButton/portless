@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# App catalog: HolyArrs
+APP_NAME="holyarrs"
+APP_DESCRIPTION="All-in-one media manager & request UI — replaces Sonarr, Radarr, Lidarr, Bazarr, Prowlarr, Recyclarr, and Seerr"
+APP_CATEGORY="arr"
+APP_PORT_VAR="HOLYARRS_PORT"
+APP_DEFAULT_HOST_PORT="6262"
+APP_SERVICE_PORT="6262"
+APP_DEFAULT_SUBDOMAIN="holyarrs"
+APP_AUTH="none"
+APP_PROFILES="arr,starr,all"
+APP_IMAGE="ghcr.io/holyarrs/holyarrs:latest"
+APP_COMPOSE_FILE="compose/{HOSTNAME}/holyarrs.yml"
+APP_APPDATA_DIR="appdata/holyarrs"
+APP_REQUIRES_VOLUMES="appdata,data"
+APP_NOTES="HolyArrs is an all-in-one replacement for Sonarr, Radarr, Lidarr, Bazarr, Prowlarr, Recyclarr, and Seerr. Has built-in auth, MFA, and Plex/Jellyfin login — claim the owner account promptly on first visit. Keep /config on local storage (SQLite + holyarrs.key)."
