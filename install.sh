@@ -1114,10 +1114,11 @@ phase4_app_selection() {
       continue
     fi
 
-    # Reset app vars
+    # Reset app vars (fail closed to selected auth system if catalog omits APP_AUTH)
     APP_DEFAULT_HOST_PORT=""
     APP_DEFAULT_SUBDOMAIN=""
-    APP_AUTH="none"
+    APP_AUTH="default"
+    APP_LAN_ONLY="false"
     APP_PORT_VAR=""
     # shellcheck source=/dev/null
     source "$catalog"
@@ -1148,8 +1149,10 @@ phase4_app_selection() {
     ASSIGNED_PORTS["$app"]="$port"
 
     # Persist to state
+    local _lan_json="false"
+    [[ "${APP_LAN_ONLY:-false}" == "true" ]] && _lan_json="true"
     app_state_set_installed "$app" "$port" "$APP_DEFAULT_SUBDOMAIN"
-    state_set ".apps[$(_jq_arg "$app")].auth_type = $(_jq_arg "${APP_AUTH}")"
+    state_set ".apps[$(_jq_arg "$app")].auth_type = $(_jq_arg "${APP_AUTH}") | .apps[$(_jq_arg "$app")].lan_only = ${_lan_json}"
 
     log_sub "  ${app}: https://${APP_DEFAULT_SUBDOMAIN}.${CFG_DOMAIN}"
   done
@@ -1412,12 +1415,13 @@ _gen_traefik_rules() {
   log_sub "Generating Traefik app rules..."
   for app in "${CFG_SELECTED_APPS[@]:-}"; do
     [[ -n "$app" ]] || continue
-    local subdomain auth port
-    subdomain=$(state_get ".apps[\"$app\"].subdomain")
+    local subdomain auth port lan_only
+    subdomain=$(state_get ".apps[$(_jq_arg "$app")].subdomain")
     [[ -n "$subdomain" ]] || continue
-    auth=$(state_get ".apps[\"$app\"].auth_type")
-    port=$(state_get ".apps[\"$app\"].port")
-    traefik_gen_rule "$app" "$subdomain" "$auth" "$port"
+    auth=$(state_get ".apps[$(_jq_arg "$app")].auth_type // \"default\"")
+    port=$(state_get ".apps[$(_jq_arg "$app")].port")
+    lan_only=$(state_get ".apps[$(_jq_arg "$app")].lan_only // false")
+    traefik_gen_rule "$app" "$subdomain" "$auth" "$port" "$lan_only"
   done
 }
 

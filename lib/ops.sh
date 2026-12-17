@@ -595,15 +595,17 @@ ops_backup() {
     # Build synthesized .portless-state.json in stage_dir (zero writes to source dir!)
     local apps_obj="{}" _app
     for _app in $(printf '%s\n' "${!_found_apps[@]}" | sort); do
-      APP_DEFAULT_SUBDOMAIN="" APP_DEFAULT_HOST_PORT="0" APP_AUTH="none"
+      APP_DEFAULT_SUBDOMAIN="" APP_DEFAULT_HOST_PORT="0" APP_AUTH="default" APP_LAN_ONLY="false"
       # shellcheck source=/dev/null
       source "${_PORTLESS_ROOT}/lib/apps/${_app}.sh"
       local _p="${APP_DEFAULT_HOST_PORT:-0}"
       [[ "$_p" =~ ^[0-9]+$ ]] || _p=0
+      local _lan="false"
+      [[ "${APP_LAN_ONLY:-false}" == "true" ]] && _lan="true"
       apps_obj=$(jq --arg k "$_app" --arg sub "${APP_DEFAULT_SUBDOMAIN:-}" \
         --arg dom "${APP_DEFAULT_SUBDOMAIN:+${APP_DEFAULT_SUBDOMAIN}.${domain}}" \
-        --arg auth "${APP_AUTH:-none}" --argjson port "$_p" \
-        '.[$k] = {installed: true, port: $port, subdomain: $sub, domain: $dom, auth_type: $auth}' <<< "$apps_obj")
+        --arg auth "${APP_AUTH:-default}" --argjson port "$_p" --argjson lan "$_lan" \
+        '.[$k] = {installed: true, port: $port, subdomain: $sub, domain: $dom, auth_type: $auth, lan_only: $lan}' <<< "$apps_obj")
     done
 
     local _access_mode="local"

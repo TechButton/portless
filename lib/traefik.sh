@@ -599,6 +599,26 @@ traefik_scaffold_chains() {
   log_ok "Traefik chain files scaffolded in: ${dst_dir}"
 }
 
+# _traefik_write_lan_only_middleware <rules_dir>
+# Restricts access to loopback and private RFC1918 / ULA ranges (defense-in-depth
+# alongside binding LAN-only apps to websecure-internal only).
+_traefik_write_lan_only_middleware() {
+  local rules_dir="$1"
+  cat > "${rules_dir}/middlewares-lan-only.yml" <<'EOF'
+http:
+  middlewares:
+    middlewares-lan-only:
+      ipAllowList:
+        sourceRange:
+          - "127.0.0.1/32"
+          - "10.0.0.0/8"
+          - "172.16.0.0/12"
+          - "192.168.0.0/16"
+          - "::1/128"
+          - "fc00::/7"
+EOF
+}
+
 #
 # _traefik_write_chains <rules_dir> <auth_system> <crowdsec_enabled>
 #
@@ -710,6 +730,9 @@ http:
           - "Remote-Email"
           - "Remote-Name"
 EOF
+
+  # ── LAN-only IP allow-list ───────────────────────────────────────────────────
+  _traefik_write_lan_only_middleware "$rules_dir"
 
   # ── CrowdSec bouncer (written only if enabled) ───────────────────────────────
   if [[ "$crowdsec_enabled" == "true" ]]; then
@@ -1159,14 +1182,16 @@ EOF
 # ══════════════════════════════════════════════════════════════════════════════
 
 #
-# traefik_gen_rule <app_name> <subdomain> <auth_type> <host_port>
-#   auth_type: tinyauth | basic | none
+# traefik_gen_rule <app_name> <subdomain> [auth_type] <host_port> [lan_only]
+#   auth_type: default | tinyauth | basic | none  (defaults to "default", i.e. chain-default)
+#   lan_only:  true | false  (defaults to .apps[app].lan_only in state, or false)
 #
 traefik_gen_rule() {
   local app="$1"
   local subdomain="$2"
-  local auth_type="${3:-tinyauth}"
+  local auth_type="${3:-default}"
   local host_port="$4"
+  local lan_only="${5:-}"
 
   # Background / daemon apps (e.g. watchtower) have no web UI or subdomain
   if [[ -z "$subdomain" ]]; then
@@ -1204,23 +1229,37 @@ traefik_gen_rule() {
   [[ "$upstream_port" =~ ^[0-9]+$ ]] \
     || die "traefik_gen_rule: unexpected upstream port for ${app}: ${upstream_port}"
 
-  # Determine which entrypoints to use
-  local entrypoints tunnel_router=""
-  if [[ "$access_mode" == "hybrid" ]]; then
-    entrypoints="websecure-internal,websecure-external"
-  else
-    entrypoints="websecure-internal"
+  # Resolve per-app LAN-only setting (explicit arg wins, else state, else false)
+  if [[ -z "$lan_only" ]]; then
+    lan_only=$(state_get ".apps[$(_jq_arg "$app")].lan_only // false" 2>/dev/null || echo "false")
   fi
+  [[ "$lan_only" == "true" ]] || lan_only="false"
 
-  # Determine chain
+  # Determine chain (fail closed to chain-default on missing/unknown values)
   local chain
   case "$auth_type" in
     tinyauth) chain="chain-tinyauth" ;;
     basic)    chain="chain-basic-auth" ;;
-    none|*)   chain="chain-no-auth" ;;
+    default)  chain="chain-default" ;;
+    none)     chain="chain-no-auth" ;;
+    *)
+      log_warn "${app}: unknown auth_type '${auth_type}' — falling back to chain-default"
+      chain="chain-default"
+      ;;
   esac
 
-  if [[ "$access_mode" == "hybrid" ]]; then
+  local rules_dir="${dockerdir}/appdata/traefik3/rules/${hostname}"
+  ensure_dir "$rules_dir"
+
+  # Determine entrypoints and middlewares
+  local entrypoints tunnel_router="" lan_middleware="" route_tag=""
+  if [[ "$lan_only" == "true" ]]; then
+    entrypoints="websecure-internal"
+    lan_middleware="        - middlewares-lan-only@file"
+    route_tag=", lan-only"
+    [[ -f "${rules_dir}/middlewares-lan-only.yml" ]] || _traefik_write_lan_only_middleware "$rules_dir"
+  elif [[ "$access_mode" == "hybrid" ]]; then
+    entrypoints="websecure-internal,websecure-external"
     tunnel_router="    ${app}-tunnel-rtr:
       entryPoints:
         - web-tunnel
@@ -1228,10 +1267,13 @@ traefik_gen_rule() {
       middlewares:
         - ${chain}@file
       service: ${app}-svc"
+    if [[ "$auth_type" == "none" ]]; then
+      log_warn "${app}: exposed externally without Traefik auth (${chain}) — ensure it has built-in auth, or restrict with: ./manage.sh security lan-only on ${app}"
+    fi
+  else
+    entrypoints="websecure-internal"
   fi
 
-  local rules_dir="${dockerdir}/appdata/traefik3/rules/${hostname}"
-  ensure_dir "$rules_dir"
   local output="${rules_dir}/app-${app}.yml"
 
   cat > "$output" <<EOF
@@ -1244,7 +1286,8 @@ http:
 $(for ep in ${entrypoints//,/ }; do echo "        - ${ep}"; done)
       rule: "Host(\`${subdomain}.${domain}\`)"
       middlewares:
-        - ${chain}@file
+${lan_middleware:+${lan_middleware}
+}        - ${chain}@file
       service: ${app}-svc
       tls:
         certResolver: dns-cloudflare
@@ -1259,7 +1302,7 @@ ${tunnel_router}
         passHostHeader: true
 EOF
 
-  log_ok "Traefik rule: ${app} → https://${subdomain}.${domain} [${chain}] → ${upstream_host}:${upstream_port}"
+  log_ok "Traefik rule: ${app} → https://${subdomain}.${domain} [${chain}${route_tag}] → ${upstream_host}:${upstream_port}"
   echo "$output"
 }
 
@@ -1296,12 +1339,13 @@ traefik_regen_all() {
 
   while IFS= read -r app; do
     [[ -n "$app" ]] || continue
-    local subdomain port auth
-    subdomain=$(state_get ".apps[\"$app\"].subdomain")
+    local subdomain port auth lan_only
+    subdomain=$(state_get ".apps[$(_jq_arg "$app")].subdomain")
     [[ -n "$subdomain" ]] || continue
-    port=$(state_get ".apps[\"$app\"].port")
-    auth=$(state_get ".apps[\"$app\"].auth_type // \"none\"")
-    traefik_gen_rule "$app" "$subdomain" "$auth" "$port"
+    port=$(state_get ".apps[$(_jq_arg "$app")].port")
+    auth=$(state_get ".apps[$(_jq_arg "$app")].auth_type // \"default\"")
+    lan_only=$(state_get ".apps[$(_jq_arg "$app")].lan_only // false")
+    traefik_gen_rule "$app" "$subdomain" "$auth" "$port" "$lan_only"
   done <<< "$apps"
 
   log_ok "All Traefik rules regenerated"

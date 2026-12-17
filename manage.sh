@@ -108,11 +108,12 @@ cmd_add() {
 
   log_step "Adding: $app"
 
-  # Load app catalog
+  # Load app catalog (fail closed to selected auth system if catalog omits APP_AUTH)
   APP_DEFAULT_SUBDOMAIN=""
   APP_DEFAULT_HOST_PORT=""
   APP_SERVICE_PORT=""
-  APP_AUTH="none"
+  APP_AUTH="default"
+  APP_LAN_ONLY="false"
   # shellcheck source=/dev/null
   source "$catalog"
 
@@ -158,19 +159,25 @@ cmd_add() {
   fi
 
   # Generate Traefik rule (skipped automatically for background/no-UI apps)
+  local lan_only_json="false"
+  [[ "${APP_LAN_ONLY:-false}" == "true" ]] && lan_only_json="true"
   if [[ -n "$subdomain" ]]; then
-    traefik_gen_rule "$app" "$subdomain" "$APP_AUTH" "$port"
+    traefik_gen_rule "$app" "$subdomain" "$APP_AUTH" "$port" "$lan_only_json"
 
-    # Expose via active remote access method
-    local tunnel_method pangolin_enabled
-    tunnel_method=$(state_get '.tunnel.method // "none"')
-    pangolin_enabled=$(state_get '.tunnel.pangolin.enabled // false')
-    if [[ "$tunnel_method" == "pangolin" || "$pangolin_enabled" == "true" ]]; then
-      _pangolin_add_single "$app" "$subdomain" "$port" "${APP_SERVICE_PORT:-$port}"
-    elif [[ "$tunnel_method" == "cloudflare" ]]; then
-      log_ok "Cloudflare Tunnel wildcard active — https://${subdomain}.${domain} is routed automatically"
-    elif [[ "$tunnel_method" == "none" || -z "$tunnel_method" ]]; then
-      log_info "No tunnel configured — $app is LAN-only (add remote access: ./manage.sh tunnel setup)"
+    # Expose via active remote access method (unless restricted to LAN-only)
+    if [[ "$lan_only_json" == "true" ]]; then
+      log_info "$app is restricted to LAN-only — skipping remote exposure (allow remote: ./manage.sh security lan-only off $app)"
+    else
+      local tunnel_method pangolin_enabled
+      tunnel_method=$(state_get '.tunnel.method // "none"')
+      pangolin_enabled=$(state_get '.tunnel.pangolin.enabled // false')
+      if [[ "$tunnel_method" == "pangolin" || "$pangolin_enabled" == "true" ]]; then
+        _pangolin_add_single "$app" "$subdomain" "$port" "${APP_SERVICE_PORT:-$port}"
+      elif [[ "$tunnel_method" == "cloudflare" ]]; then
+        log_ok "Cloudflare Tunnel wildcard active — https://${subdomain}.${domain} is routed automatically"
+      elif [[ "$tunnel_method" == "none" || -z "$tunnel_method" ]]; then
+        log_info "No tunnel configured — $app is LAN-only (add remote access: ./manage.sh tunnel setup)"
+      fi
     fi
   fi
 
@@ -185,7 +192,7 @@ cmd_add() {
       .apps[$(_jq_arg "$app")].domain = \"\"
     "
   fi
-  state_set ".apps[$(_jq_arg "$app")].auth_type = $(_jq_arg "${APP_AUTH}")"
+  state_set ".apps[$(_jq_arg "$app")].auth_type = $(_jq_arg "${APP_AUTH}") | .apps[$(_jq_arg "$app")].lan_only = ${lan_only_json}"
 
   # Pull latest image & start the new service
   if prompt_yn "Pull latest image and start $app now?" "Y"; then
@@ -859,11 +866,78 @@ cmd_security() {
     auth)
       _cmd_auth_setup
       ;;
+    lan-only)
+      _cmd_lan_only "$@"
+      ;;
     *)
-      echo "Usage: manage.sh security <crowdsec-setup|auth>"
+      echo "Usage: manage.sh security <crowdsec-setup|auth|lan-only>"
       echo ""
       echo "  crowdsec-setup    Generate CrowdSec bouncer API key and configure Traefik bouncer"
       echo "  auth              Add or change the authentication layer (TinyAuth / Basic Auth)"
+      echo "  lan-only          Restrict apps to LAN-only routing (status | on <app|all> | off <app|all>)"
+      ;;
+  esac
+}
+
+_cmd_lan_only() {
+  local action="${1:-status}"
+  local target="${2:-}"
+
+  case "$action" in
+    status|"")
+      echo -e "\n${BOLD}Per-app LAN-only routing${RESET}"
+      local apps app sub lan_only auth mode_label
+      apps=$(app_list_installed | sort)
+      if [[ -z "$apps" ]]; then
+        echo "  (no installed apps)"
+      else
+        while IFS= read -r app; do
+          [[ -n "$app" ]] || continue
+          sub=$(state_get ".apps[$(_jq_arg "$app")].subdomain")
+          [[ -n "$sub" ]] || continue
+          lan_only=$(state_get ".apps[$(_jq_arg "$app")].lan_only // false")
+          auth=$(state_get ".apps[$(_jq_arg "$app")].auth_type // \"default\"")
+          if [[ "$lan_only" == "true" ]]; then
+            mode_label="${GREEN}LAN-only${RESET}"
+          else
+            mode_label="${YELLOW}LAN + remote${RESET}"
+          fi
+          printf "  %-22s %-24b (auth: %s)\n" "$app" "$mode_label" "$auth"
+        done <<< "$apps"
+      fi
+      echo ""
+      log_info "Toggle: ./manage.sh security lan-only on <app|all> | off <app|all>"
+      ;;
+    on|off)
+      [[ -n "$target" ]] || die "Usage: manage.sh security lan-only ${action} <app|all>"
+      local desired="false"
+      [[ "$action" == "on" ]] && desired="true"
+
+      local -a targets=()
+      if [[ "$target" == "all" ]]; then
+        mapfile -t targets < <(app_list_installed | sort)
+      else
+        app_is_installed "$target" || die "App is not installed: '$target'"
+        targets=("$target")
+      fi
+
+      local app sub port auth
+      for app in "${targets[@]}"; do
+        [[ -n "$app" ]] || continue
+        sub=$(state_get ".apps[$(_jq_arg "$app")].subdomain")
+        [[ -n "$sub" ]] || continue
+        port=$(state_get ".apps[$(_jq_arg "$app")].port")
+        auth=$(state_get ".apps[$(_jq_arg "$app")].auth_type // \"default\"")
+        state_set ".apps[$(_jq_arg "$app")].lan_only = ${desired}"
+        if [[ "$desired" == "false" && ( "$auth" == "none" || "$app" == "vscode" || "$app" == "dweebui" ) ]]; then
+          log_warn "${app}: allowing external/tunnel routing (auth: ${auth}) — ensure access is protected."
+        fi
+        traefik_gen_rule "$app" "$sub" "$auth" "$port" "$desired"
+      done
+      log_ok "Traefik rules updated (Traefik reloads file-provider rules automatically)."
+      ;;
+    *)
+      die "Usage: manage.sh security lan-only [status | on <app|all> | off <app|all>]"
       ;;
   esac
 }
@@ -1104,6 +1178,7 @@ ${BOLD}COMMANDS:${RESET}
 
   ${CYAN}security crowdsec-setup${RESET}     Generate CrowdSec bouncer API key
   ${CYAN}security auth${RESET}               Change or configure the auth layer (TinyAuth / Basic Auth)
+  ${CYAN}security lan-only${RESET}           Show/toggle per-app LAN-only routing (status | on|off <app|all>)
 
   ${CYAN}tunnel setup${RESET}                Set up or switch remote access method
   ${CYAN}tunnel status${RESET}               Show current tunnel config and connectivity

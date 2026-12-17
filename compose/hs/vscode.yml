@@ -11,15 +11,17 @@ services:
       - t3_proxy
     #lan-port: "$VSCODE_PORT:8443"  # not published; opt in with: ./manage.sh lan-ports on <app>
     volumes:
-      - $DOCKERDIR:/data/docker
       - $DOCKERDIR/appdata/vscode:/config
-      - $DATADIR:/data/data
+      - $DOCKERDIR/appdata/vscode/workspace:/config/workspace
+      # Do NOT mount the full $DOCKERDIR — it contains .env, secrets/, and
+      # .portless-state.json. Mount only specific folders you intend to edit.
+      # - $DATADIR:/data/data
     environment:
       TZ: $TZ
       PUID: $PUID
       PGID: $PGID
       # DOCKER_HOST: tcp://socket-proxy:2375
-      # PASSWORD: $VSCODE_PASSWORD
+      PASSWORD: ${VSCODE_PASSWORD:?VSCODE_PASSWORD must be set in .env}
       # HASHED_PASSWORD: #optional
       # SUDO_PASSWORD: password #optional
       # PROXY_DOMAIN: code-server.my.domain #optional

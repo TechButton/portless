@@ -1416,10 +1416,15 @@ pangolin_register_all_apps() {
 
   while IFS= read -r app; do
     [[ -n "$app" ]] || continue
-    local subdomain host_port service_port
-    subdomain=$(state_get ".apps[\"$app\"].subdomain")
+    local subdomain host_port service_port lan_only
+    subdomain=$(state_get ".apps[$(_jq_arg "$app")].subdomain")
     # Skip daemon / no-UI apps (e.g. watchtower) that have no HTTP subdomain
     [[ -n "$subdomain" ]] || continue
+    lan_only=$(state_get ".apps[$(_jq_arg "$app")].lan_only // false")
+    if [[ "$lan_only" == "true" ]]; then
+      log_sub "  Skipping ${app} (LAN-only — expose later with: ./manage.sh security lan-only off ${app})"
+      continue
+    fi
     host_port=$(state_get ".apps[\"$app\"].port")
     # Since 0.8.14 Newt reaches containers directly by container name, so it
     # must target the container's internal APP_SERVICE_PORT (e.g. 80 for

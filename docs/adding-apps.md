@@ -16,7 +16,8 @@ APP_PORT_VAR="MYAPP_PORT"
 APP_DEFAULT_HOST_PORT="8123"
 APP_SERVICE_PORT="8123"
 APP_DEFAULT_SUBDOMAIN="myapp"
-APP_AUTH="tinyauth"         # tinyauth | none | basic
+APP_AUTH="tinyauth"         # default | tinyauth | none | basic
+APP_LAN_ONLY="false"        # true = websecure-internal + middlewares-lan-only only
 APP_PROFILES="management,all"
 APP_IMAGE="vendor/myapp:latest"
 APP_COMPOSE_FILE="compose/{HOSTNAME}/myapp.yml"
@@ -35,7 +36,8 @@ APP_REQUIRES_VOLUMES="appdata"
 | `APP_DEFAULT_HOST_PORT` | Default host port (only used for `lan-ports` opt-in and host-network apps) | `7878` |
 | `APP_SERVICE_PORT` | Internal container port | `7878` |
 | `APP_DEFAULT_SUBDOMAIN` | Default subdomain prefix | `movies` |
-| `APP_AUTH` | Auth middleware to use | `tinyauth` |
+| `APP_AUTH` | Auth middleware to use (omitting defaults to `default`) | `tinyauth` |
+| `APP_LAN_ONLY` | Restrict route to LAN-only (`true`/`false`, default `false`) | `false` |
 | `APP_PROFILES` | Comma-separated Docker Compose profiles | `arr,all` |
 | `APP_IMAGE` | Docker image | `lscr.io/linuxserver/radarr:latest` |
 | `APP_APPDATA_DIR` | Config dir relative to DOCKERDIR | `appdata/radarr` |

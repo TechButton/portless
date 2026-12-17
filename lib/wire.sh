@@ -253,8 +253,51 @@ _wire_sabnzbd() {
   fi
 }
 
+# _wire_qbit_arr_whitelist <qbit_host>
+# Prints a comma-separated list of /32 IPs for running *arr / companion API
+# clients sharing a Docker network with <qbit_host>, explicitly excluding
+# Traefik. Never falls back to RFC1918 or the full bridge CIDR (Traefik also
+# joins the stack's default network and would otherwise bypass WebUI auth).
+_wire_qbit_arr_whitelist() {
+  local qbit_host="$1"
+  local -a qbit_nets=()
+  mapfile -t qbit_nets < <(docker inspect -f '{{range $k, $v := .NetworkSettings.Networks}}{{$k}}{{"\n"}}{{end}}' "$qbit_host" 2>/dev/null || true)
+  (( ${#qbit_nets[@]} > 0 )) || return 0
+
+  local -A traefik_ips=()
+  local tip
+  while IFS= read -r tip; do
+    [[ "$tip" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]] && traefik_ips["$tip"]=1
+  done < <(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{"\n"}}{{end}}' traefik 2>/dev/null || true)
+
+  local -a candidates=(sonarr radarr lidarr prowlarr readarr whisparr mylar3 cleanuparr holyarrs huntarr cross-seed autobrr)
+  local -a cidrs=()
+  local -A seen=()
+  local c net ip
+  for c in "${candidates[@]}"; do
+    container_running "$c" || continue
+    for net in "${qbit_nets[@]}"; do
+      [[ -n "$net" ]] || continue
+      ip=$(docker inspect -f "{{with index .NetworkSettings.Networks \"${net}\"}}{{.IPAddress}}{{end}}" "$c" 2>/dev/null || true)
+      if [[ "$ip" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ && -z "${traefik_ips[$ip]:-}" && -z "${seen[$ip]:-}" ]]; then
+        seen["$ip"]=1
+        cidrs+=("${ip}/32")
+      fi
+    done
+  done
+
+  if (( ${#cidrs[@]} > 0 )); then
+    local out="" item
+    for item in "${cidrs[@]}"; do
+      out+="${out:+, }${item}"
+    done
+    printf '%s' "$out"
+  fi
+}
+
 # _wire_qbittorrent <dockerdir>
-# Enables Docker-subnet auth bypass + /data/downloads/torrents paths for *arr integration.
+# Whitelists only the specific running *arr container /32 IPs (never RFC1918
+# or Traefik) + sets /data/downloads/torrents paths for *arr integration.
 # Stops qBittorrent before editing qBittorrent.conf so shutdown flush doesn't overwrite edits.
 _wire_qbittorrent() {
   local dockerdir="$1"
@@ -278,27 +321,77 @@ _wire_qbittorrent() {
     return 0
   fi
 
-  local need_edit=0
-  if ! grep -q '^WebUI\\AuthSubnetWhitelistEnabled=true' "$conf" 2>/dev/null; then
-    need_edit=1
-  fi
-  if grep -qE '^Downloads\\SavePath=/downloads/?$' "$conf" 2>/dev/null; then
-    need_edit=1
+  local whitelist desired_enabled cur_enabled cur_list
+  whitelist=$(_wire_qbit_arr_whitelist "$qbit_host")
+  if [[ -n "$whitelist" ]]; then
+    desired_enabled="true"
+  else
+    desired_enabled="false"
   fi
 
-  if (( need_edit == 1 )); then
+  cur_enabled=$(grep -m1 '^WebUI\\AuthSubnetWhitelistEnabled=' "$conf" 2>/dev/null | cut -d= -f2- || true)
+  cur_list=$(grep -m1 '^WebUI\\AuthSubnetWhitelist=' "$conf" 2>/dev/null | cut -d= -f2- || true)
+
+  local need_auth_edit=0 need_save_edit=0
+  if [[ "$desired_enabled" == "true" ]]; then
+    if [[ "$cur_enabled" != "true" || "$cur_list" != "$whitelist" ]]; then
+      need_auth_edit=1
+    fi
+  else
+    log_warn "${qbit_app}: no running *arr containers found on shared Docker network — skipping WebUI auth whitelist (re-run ./manage.sh wire once started)"
+    if [[ "$cur_enabled" == "true" && ( "$cur_list" == *"172.16.0.0/12"* || "$cur_list" == *"192.168.0.0/16"* || "$cur_list" == *"10.0.0.0/8"* || "$cur_list" == *"0.0.0.0/0"* ) ]]; then
+      need_auth_edit=1
+    fi
+  fi
+  if grep -qE '^Downloads\\SavePath=/downloads/?$' "$conf" 2>/dev/null; then
+    need_save_edit=1
+  fi
+
+  if (( need_auth_edit == 1 || need_save_edit == 1 )); then
     docker stop "$qbit_app" >> "${LOG_FILE}" 2>&1 || true
-    if ! grep -q '^WebUI\\AuthSubnetWhitelistEnabled=true' "$conf" 2>/dev/null; then
-      if grep -q '^\[Preferences\]' "$conf" 2>/dev/null; then
-        sed -i '/^\[Preferences\]/a WebUI\\AuthSubnetWhitelistEnabled=true\nWebUI\\AuthSubnetWhitelist=172.16.0.0/12, 192.168.0.0/16' "$conf"
+    if (( need_auth_edit == 1 )); then
+      local tmp_conf tmp_conf2 line inserted=0
+      tmp_conf=$(mktemp)
+      grep -vE '^WebUI\\AuthSubnetWhitelist(Enabled)?=' "$conf" > "$tmp_conf" 2>/dev/null || true
+      if grep -qxF '[Preferences]' "$tmp_conf" 2>/dev/null; then
+        tmp_conf2=$(mktemp)
+        while IFS= read -r line || [[ -n "$line" ]]; do
+          printf '%s\n' "$line" >> "$tmp_conf2"
+          if (( inserted == 0 )) && [[ "$line" == "[Preferences]" ]]; then
+            printf 'WebUI\\AuthSubnetWhitelistEnabled=%s\n' "$desired_enabled" >> "$tmp_conf2"
+            [[ -n "$whitelist" ]] && printf 'WebUI\\AuthSubnetWhitelist=%s\n' "$whitelist" >> "$tmp_conf2"
+            inserted=1
+          fi
+        done < "$tmp_conf"
+        mv "$tmp_conf2" "$tmp_conf"
       else
-        printf '\n[Preferences]\nWebUI\\AuthSubnetWhitelistEnabled=true\nWebUI\\AuthSubnetWhitelist=172.16.0.0/12, 192.168.0.0/16\n' >> "$conf"
+        {
+          printf '\n[Preferences]\n'
+          printf 'WebUI\\AuthSubnetWhitelistEnabled=%s\n' "$desired_enabled"
+          [[ -n "$whitelist" ]] && printf 'WebUI\\AuthSubnetWhitelist=%s\n' "$whitelist"
+        } >> "$tmp_conf"
+      fi
+      cat "$tmp_conf" > "$conf"
+      rm -f "$tmp_conf"
+
+      local verify_ok=1
+      grep -qxF "WebUI\\AuthSubnetWhitelistEnabled=${desired_enabled}" "$conf" 2>/dev/null || verify_ok=0
+      if [[ "$desired_enabled" == "true" ]]; then
+        grep -qxF "WebUI\\AuthSubnetWhitelist=${whitelist}" "$conf" 2>/dev/null || verify_ok=0
+      fi
+      if (( verify_ok == 0 )); then
+        log_warn "${qbit_app}: failed to verify WebUI auth whitelist in ${conf}"
+      elif [[ "$desired_enabled" == "true" ]]; then
+        WIRED_ITEMS+=("${qbit_app}: WebUI auth whitelist set to *arr container IP(s): ${whitelist}")
+      else
+        WIRED_ITEMS+=("${qbit_app}: removed broad RFC1918 WebUI auth whitelist (auth required)")
       fi
     fi
-    sed -i -E 's|^Downloads\\SavePath=/downloads/?$|Downloads\\SavePath=/data/downloads/torrents/complete|' "$conf"
+    if (( need_save_edit == 1 )); then
+      sed -i -E 's|^Downloads\\SavePath=/downloads/?$|Downloads\\SavePath=/data/downloads/torrents/complete|' "$conf"
+    fi
     docker start "$qbit_app" >> "${LOG_FILE}" 2>&1 || true
     sleep 3
-    WIRED_ITEMS+=("${qbit_app}: internal Docker subnet auth whitelist enabled for *arr APIs")
   fi
 }
 

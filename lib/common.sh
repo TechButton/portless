@@ -272,12 +272,15 @@ validate_email() {
 
 detect_os() {
   if [[ -f /etc/os-release ]]; then
+    local ID="" ID_LIKE="" VERSION_ID="" NAME=""
     # shellcheck source=/dev/null
     source /etc/os-release
-    OS_ID="${ID,,}"
-    OS_ID_LIKE="${ID_LIKE,,}"
-    OS_VERSION="${VERSION_ID}"
-    OS_NAME="${NAME}"
+    OS_ID="${ID:-unknown}"
+    OS_ID="${OS_ID,,}"
+    OS_ID_LIKE="${ID_LIKE:-}"
+    OS_ID_LIKE="${OS_ID_LIKE,,}"
+    OS_VERSION="${VERSION_ID:-}"
+    OS_NAME="${NAME:-Unknown}"
   else
     OS_ID="unknown"
     OS_ID_LIKE=""

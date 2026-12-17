@@ -180,7 +180,7 @@ Choose during install how Traefik listens:
 | **Hybrid** *(recommended)* | 443 (LAN) + 444 (tunnel) | Fast local access plus remote via tunnel |
 | **Local only** | 443 (LAN) | Home network only — add remote later |
 
-In hybrid mode, apps can be restricted to LAN-only or made available on both entrypoints. The tunnel provider connects to port 444.
+In hybrid mode, apps can be restricted to LAN-only (`websecure-internal` + `middlewares-lan-only` IP allow-list) or made available on both entrypoints. Sensitive apps and apps without built-in auth default to LAN-only; toggle anytime with `./manage.sh security lan-only [status | on <app|all> | off <app|all>]`. The tunnel provider connects to port 444.
 
 ---
 

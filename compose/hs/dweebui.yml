@@ -16,9 +16,10 @@ services:
       # DweebUI is a full container-management UI (create/start/stop/remove), so
       # it needs the write API and cannot usefully sit behind the read-only
       # socket-proxy. NOTE: ":ro" on a socket bind mount does NOT restrict the
-      # Docker API — anything that can reach this UI has root-equivalent
-      # control of the host. Keep it behind Traefik auth and never opt it into
-      # lan-ports.
+      # Docker API — anything that can reach this UI (including via first-run
+      # account registration) has root-equivalent control of the host. Kept
+      # behind Traefik auth and restricted to LAN-only by default; never opt it
+      # into lan-ports or expose it directly to the internet.
       - /var/run/docker.sock:/var/run/docker.sock:ro
       - /etc/localtime:/etc/localtime:ro
     environment:
